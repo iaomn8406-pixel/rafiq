@@ -253,6 +253,24 @@ class LLMClient:
             raw = resp.read().decode("utf-8", "replace")
             raise self._http_error(resp.status, raw, bool(tools))
 
+        ctype = (resp.getheader("Content-Type") or "").lower()
+        if "text/event-stream" not in ctype:
+            # مزود مش بيعمل streaming (بيرجع JSON عادي): نقراه عادي بدل ما نفشل
+            raw = resp.read().decode("utf-8", "replace")
+            try:
+                data = json.loads(raw)
+            except json.JSONDecodeError as exc:
+                raise LLMError("رد المزود مش JSON صالح.", kind="format") from exc
+            if isinstance(data, dict) and data.get("error"):
+                raise LLMError(f"المزود رفض الطلب: {_error_text(data['error'])}", kind="provider")
+            try:
+                message = data["choices"][0]["message"]
+            except (KeyError, IndexError, TypeError) as exc:
+                raise LLMError("رد المزود مفيهوش choices.", kind="format") from exc
+            if not (message.get("content") or "").strip() and not message.get("tool_calls"):
+                raise LLMError("الموديل رجّع رد فاضي.", kind="empty", retryable=True)
+            return message
+
         content_parts: list = []
         calls: dict = {}
         finished: set = set()
