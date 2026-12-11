@@ -155,13 +155,26 @@ class StreamingTests(Base):
 
 
 class VerificationTests(Base):
-    def test_write_file_is_verified_and_open_url_is_not(self):
+    def test_write_file_is_verified(self):
         f = Path(self.tmp.name) / "v.txt"
         w = tools.execute("write_file", {"path": str(f), "content": "hello"})
         self.assertTrue(w["verified"])
-        o = tools.execute("open_url", {"url": "https://example.com"})
-        self.assertFalse(o["verified"])
-        self.assertIn("مفيش تأكيد", o["display"])
+        self.assertIn("بايت", w["display"])
+
+    def test_open_url_follows_the_window_check(self):
+        """على ويندوز ممكن نافذة المتصفح تفتح فعلًا، فالنتيجة بتتبع المراقبة نفسها."""
+        original = tools._wait_for_new_window
+        try:
+            tools._wait_for_new_window = lambda *_a, **_k: False
+            miss = tools.execute("open_url", {"url": "https://example.com"})
+            self.assertFalse(miss["verified"])
+            self.assertIn("مفيش تأكيد", miss["display"])
+
+            tools._wait_for_new_window = lambda *_a, **_k: True
+            hit = tools.execute("open_url", {"url": "https://example.com"})
+            self.assertTrue(hit["verified"])
+        finally:
+            tools._wait_for_new_window = original
 
     def test_finish_uses_verified_flag(self):
         a = self.make()
