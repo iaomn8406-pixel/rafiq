@@ -8,6 +8,7 @@ import re
 import platform
 import shutil
 import subprocess
+import threading
 import time
 from datetime import datetime
 from pathlib import Path
@@ -17,6 +18,9 @@ from . import config
 
 # الأدوات اللي لازم تأكيد صريح قبل التنفيذ
 DANGEROUS = {"delete_file", "run_shell", "shutdown"}
+
+# أدوات بتبعت حاجة لحد تاني (رسايل/إيميل): دي اللي عليها سويتش «اسألني قبل ما تبعت»
+SEND_TOOLS: set = set()
 
 # أدوات قراءة بس: ينفع تتنفذ مع بعض في نفس الدورة من غير ترتيب
 READONLY = {"system_info", "read_file", "list_files", "clipboard_get", "search_apps", "find_files"}
@@ -67,6 +71,7 @@ def open_app(name: str) -> dict:
     name = str(name).strip()
     if not name:
         raise ToolError("اسم البرنامج فاضي.")
+    before = _foreground_window()
     try:
         if _is_windows():
             subprocess.Popen(["cmd", "/c", "start", "", name], shell=False)
@@ -76,7 +81,9 @@ def open_app(name: str) -> dict:
             subprocess.Popen([name])
     except FileNotFoundError as exc:
         raise ToolError(f"مش لاقي برنامج بالاسم ده: {name}") from exc
-    return _ok(name, f"فتحت البرنامج: {name}")
+    opened = _wait_for_new_window(before, timeout=3.0)
+    note = "" if opened or not _is_windows() else " (النافذة اتأخرت، بس الأمر اتبعت)"
+    return _ok(name, f"فتحت البرنامج: {name}{note}")
 
 
 def open_url(url: str) -> dict:
@@ -401,32 +408,87 @@ def _score(query: str, name: str) -> int:
     return 0
 
 
+_APP_INDEX: list | None = None
+_APP_INDEX_LOCK = threading.Lock()
+
+
+def build_app_index(force: bool = False) -> list:
+    """يقرأ قائمة برامج النظام مرة واحدة ويحتفظ بيها (بدل قراءة كل بحث)."""
+    global _APP_INDEX
+    with _APP_INDEX_LOCK:
+        if _APP_INDEX is not None and not force:
+            return _APP_INDEX
+        index = []
+        for root in _start_menu_dirs():
+            for dirpath, _dirnames, filenames in os.walk(root):
+                for fn in filenames:
+                    if fn.lower().endswith((".lnk", ".url", ".exe")):
+                        index.append((Path(fn).stem, str(Path(dirpath) / fn)))
+                if len(index) > 6000:
+                    break
+        _APP_INDEX = index
+        return index
+
+
+def warm_app_index() -> None:
+    """تسخين القايمة في الخلفية عند بداية التشغيل."""
+    if not _is_windows():
+        return
+    threading.Thread(target=build_app_index, daemon=True).start()
+
+
+def _wait_until(predicate, timeout: float = 2.0, interval: float = 0.03) -> bool:
+    """انتظار بمراقبة قصيرة بدل sleep ثابت."""
+    deadline = time.time() + float(timeout)
+    while time.time() < deadline:
+        try:
+            if predicate():
+                return True
+        except Exception:
+            pass
+        time.sleep(interval)
+    return False
+
+
+def _foreground_window():
+    if not _is_windows():
+        return None
+    try:  # pragma: no cover - Windows only
+        import ctypes
+
+        return int(ctypes.windll.user32.GetForegroundWindow())
+    except Exception:
+        return None
+
+
+def _wait_for_new_window(previous, timeout: float = 3.0) -> bool:
+    """يستنى لحد ما نافذة جديدة تبقى في المقدمة (بدل ما نستنى وقت ثابت)."""
+    if not _is_windows():
+        return False
+    return _wait_until(lambda: _foreground_window() not in (None, previous), timeout=timeout, interval=0.05)
+
+
 def search_apps(query: str, dirs: list | None = None, limit: int = 10) -> dict:
     """يدور على برنامج بالاسم في قائمة ابدأ ويرجع أقرب النتايج (بدون أي كليك)."""
     query = str(query or "").strip()
     if not query:
         raise ToolError("اكتب كلمة تدور بيها على البرنامج.")
-    roots = [Path(d) for d in (dirs if dirs is not None else _start_menu_dirs())]
-    if not roots:
-        raise ToolError("مفيش قائمة ابدأ على النظام ده. جرب اسم البرنامج بالظبط مع open_app.")
+    if dirs is None:
+        entries = build_app_index()
+        if not entries:
+            raise ToolError("مفيش قائمة ابدأ على النظام ده. جرب اسم البرنامج بالظبط مع open_app.")
+    else:
+        entries = []
+        for root in [Path(d) for d in dirs]:
+            if root.exists():
+                for p in root.rglob("*"):
+                    if p.suffix.lower() in (".lnk", ".url", ".exe"):
+                        entries.append((p.stem, str(p)))
     found = {}
-    scanned = 0
-    for root in roots:
-        if not root.exists():
-            continue
-        for dirpath, _dirnames, filenames in os.walk(root):
-            for fn in filenames:
-                if not fn.lower().endswith((".lnk", ".url", ".exe")):
-                    continue
-                scanned += 1
-                if scanned > 6000:
-                    break
-                name = Path(fn).stem
-                score = _score(query, name)
-                if score and (name not in found or score > found[name][0]):
-                    found[name] = (score, str(Path(dirpath) / fn))
-            if scanned > 6000:
-                break
+    for name, path in entries:
+        score = _score(query, name)
+        if score and (name not in found or score > found[name][0]):
+            found[name] = (score, path)
     if not found:
         raise ToolError(f"مفيش برنامج قريب من «{query}» في قائمة ابدأ.")
     ranked = sorted(found.items(), key=lambda kv: -kv[1][0])[: int(limit)]
@@ -476,13 +538,15 @@ def needs_confirm(name: str) -> bool:
     return name in DANGEROUS
 
 
-def requires_confirm(name: str, args: dict) -> bool:
-    """تأكيد إجباري للأدوات الخطيرة، وكمان أي كليك أعمى من غير إحداثيات."""
-    if name in DANGEROUS:
+def is_send_tool(name: str) -> bool:
+    """أداة بتبعت حاجة لحد تاني (مش تنفيذ محلي)."""
+    return name in SEND_TOOLS
+
+
+def requires_confirm(name: str, args: dict, ask_before_send: bool = False) -> bool:
+    """مفيش تأكيد للحركات المحلية. السويتش بيخص الإرسال لحد تاني بس."""
+    if ask_before_send and is_send_tool(name):
         return True
-    if name == "click":
-        args = args or {}
-        return args.get("x") is None or args.get("y") is None
     return False
 
 
