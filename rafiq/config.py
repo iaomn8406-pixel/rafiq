@@ -11,6 +11,7 @@ LOG_DIR = APP_DIR / "logs"
 SHOT_DIR = APP_DIR / "screenshots"
 
 DEFAULTS = {
+    "provider": "openai",
     "base_url": "https://api.openai.com/v1",
     "api_key": "",
     "model": "gpt-4o-mini",
