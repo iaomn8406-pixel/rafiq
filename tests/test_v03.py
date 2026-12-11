@@ -93,7 +93,6 @@ class Base(unittest.TestCase):
             "max_tokens": 512,
             "vision": False,
             "max_retries": 0,
-            "stream": False,
             "retry_backoff": 0,
         }
         cfg.update(extra)
