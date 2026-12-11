@@ -105,7 +105,7 @@ class FakeLLM:
         self.cfg = cfg
         self.diag = diag
 
-    def chat(self, messages, tools_spec=None):
+    def chat(self, messages, tools_spec=None, **kwargs):
         FakeLLM.calls.append(list(messages))
         if not FakeLLM.script:
             return {"role": "assistant", "content": "خلصت."}
@@ -121,6 +121,7 @@ class AgentTests(TempHome):
         FakeLLM.calls = []
         self.cfg = config.load()
         self.cfg["api_key"] = "sk-test"
+        self.cfg["stream"] = False
         self.assistant: list = []
         self.tool_events: list = []
 
@@ -238,7 +239,7 @@ class AgentTests(TempHome):
         ]
         original = FakeLLM.chat
 
-        def chat_and_stop(self_, messages, tools_spec=None):
+        def chat_and_stop(self_, messages, tools_spec=None, **kwargs):
             out = original(self_, messages, tools_spec)
             a.stop()  # المستخدم دوس إيقاف بعد رد الموديل
             return out
