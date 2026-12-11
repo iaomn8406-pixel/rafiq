@@ -9,9 +9,8 @@ a = Analysis(
     hiddenimports=[
         "pyautogui",
         "pyperclip",
-        "arabic_reshaper",
-        "bidi",
-        "bidi.algorithm",
+        "rafiq.arabic",
+        "rafiq.clipboard",
         "PIL",
         "PIL.Image",
         "PIL.ImageGrab",
