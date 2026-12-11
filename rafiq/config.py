@@ -21,6 +21,8 @@ DEFAULTS = {
     "confirm_dangerous": True,
     "shell_timeout": 60,
     "request_timeout": 120,
+    "max_retries": 2,
+    "retry_backoff": 1.2,
     # الصوت
     "voice_engine": "windows",   # windows | api | off
     "voice_name": "",
