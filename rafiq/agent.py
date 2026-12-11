@@ -62,16 +62,44 @@ def _clean_assistant(message: dict) -> dict:
     return clean
 
 
+def lenient_json(blob):
+    """json.loads، مع تصليح مسارات ويندوز اللي الموديل بيسيبها من غير تهريب (C:\\Users)."""
+    if isinstance(blob, dict):
+        return blob
+    if not isinstance(blob, str) or not blob.strip():
+        return None
+    try:
+        parsed = json.loads(blob)
+    except json.JSONDecodeError:
+        parsed = None
+    if parsed is not None and not _has_broken_path(parsed):
+        return parsed
+    # تهريب ناقص: نهرب كل \ مش جزء من تهريب صالح ونجرب تاني
+    fixed = re.sub(r'\\(?![\\"])', r"\\\\", blob)
+    try:
+        repaired = json.loads(fixed)
+    except json.JSONDecodeError:
+        return parsed
+    return repaired
+
+
+def _has_broken_path(value) -> bool:
+    """مسار ويندوز فيه حرف تحكم (newline/tab) معناه إن التهريب كان ناقص."""
+    if isinstance(value, str):
+        return bool(re.match(r"^[A-Za-z]:\\", value)) and any(ord(ch) < 32 for ch in value)
+    if isinstance(value, dict):
+        return any(_has_broken_path(v) for v in value.values())
+    if isinstance(value, list):
+        return any(_has_broken_path(v) for v in value)
+    return False
+
+
 def parse_call(call: dict):
     """يرجع (name, args) أو (name, None) لو المعطيات مش JSON صالح."""
     fn = call.get("function") or {}
     name = str(fn.get("name") or "")
-    raw = fn.get("arguments")
-    if isinstance(raw, dict):
-        return name, raw
-    try:
-        args = json.loads(raw or "{}")
-    except (json.JSONDecodeError, TypeError):
+    args = lenient_json(fn.get("arguments"))
+    if args is None:
         return name, None
     return name, args if isinstance(args, dict) else {}
 
@@ -90,10 +118,7 @@ def extract_action(text: str):
 
 
 def _as_action(blob: str):
-    try:
-        data = json.loads(blob)
-    except json.JSONDecodeError:
-        return None
+    data = lenient_json(blob)
     if not isinstance(data, dict):
         return None
     name = data.get("tool") or data.get("name") or data.get("action")
