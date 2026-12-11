@@ -103,6 +103,7 @@ class HttpRoundTrip(unittest.TestCase):
             "temperature": 0.0,
             "request_timeout": 10,
             "max_steps": 5,
+            "stream": False,
             "vision": False,
         }
 
