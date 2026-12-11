@@ -77,6 +77,24 @@ def _request(url: str, headers: dict, body: bytes, timeout: float):
     raise last_error  # type: ignore[misc]
 
 
+def preconnect(cfg: dict) -> bool:
+    """يفتح اتصال TCP/TLS للمزود من بداية التشغيل بدل أول طلب."""
+    base = str(cfg.get("base_url", "")).rstrip("/")
+    if not base:
+        return False
+    parts = urlparse(base)
+    scheme = parts.scheme or "https"
+    if not parts.netloc:
+        return False
+    try:
+        conn = _connection(scheme, parts.netloc, float(cfg.get("request_timeout", 120)))
+        conn.connect()
+        return True
+    except Exception:
+        _drop_connection(scheme, parts.netloc)
+        return False
+
+
 RETRYABLE_STATUS = {408, 409, 425, 429, 500, 502, 503, 504, 520, 522, 524}
 TOOLS_HINTS = (
     "tool",
@@ -121,14 +139,24 @@ class LLMClient:
         return f"{base}/chat/completions"
 
     # ------------------------------ العام ------------------------------
-    def chat(self, messages: list, tools: list | None = None, retries: int | None = None) -> dict:
+    def chat(
+        self,
+        messages: list,
+        tools: list | None = None,
+        retries: int | None = None,
+        on_delta=None,
+        on_tool_ready=None,
+    ) -> dict:
         """يبعت المحادثة ويرجع message، مع إعادة محاولة للأخطاء المؤقتة والرد الفاضي."""
         attempts = (self.max_retries if retries is None else retries) + 1
         last: LLMError | None = None
         for attempt in range(attempts):
             started = time.time()
             try:
-                message = self._once(messages, tools)
+                if on_delta is not None or on_tool_ready is not None:
+                    message = self._stream_once(messages, tools, on_delta, on_tool_ready)
+                else:
+                    message = self._once(messages, tools)
             except LLMError as exc:
                 last = exc
                 self._record(exc.status, exc.kind, str(exc), attempt + 1, started)
@@ -189,6 +217,121 @@ class LLMClient:
                 kind="empty",
                 retryable=True,
             )
+        return message
+
+    def _stream_once(self, messages: list, tools: list | None, on_delta, on_tool_ready) -> dict:
+        """نفس الطلب بس streaming: النص بيظهر أول بأول، وكل أداة تخلص معطياتها تتنفذ فورًا."""
+        if not self.api_key:
+            raise LLMError("مفيش مفتاح API. افتح الإعدادات وحط المفتاح الأول.", kind="auth")
+        payload = {"model": self.model, "messages": messages, "temperature": self.temperature, "stream": True}
+        if self.max_tokens:
+            payload["max_tokens"] = int(self.max_tokens)
+        if tools:
+            payload["tools"] = tools
+            payload["tool_choice"] = "auto"
+        headers = {
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {self.api_key}",
+            "Accept": "text/event-stream",
+        }
+        parts = urlparse(self.endpoint)
+        path = parts.path or "/"
+        if parts.query:
+            path += "?" + parts.query
+        body = _build_body(payload, tools)
+        try:
+            conn = _connection(parts.scheme, parts.netloc, self.timeout)
+            conn.request("POST", path, body=body, headers=headers)
+            resp = conn.getresponse()
+        except (http.client.HTTPException, OSError) as exc:
+            _drop_connection(parts.scheme, parts.netloc)
+            raise LLMError(
+                f"مش قادر أوصل للمزود ({self.base_url}).\n{exc}", kind="network", retryable=True
+            ) from exc
+
+        if resp.status >= 400:
+            raw = resp.read().decode("utf-8", "replace")
+            raise self._http_error(resp.status, raw, bool(tools))
+
+        content_parts: list = []
+        calls: dict = {}
+        finished: set = set()
+
+        def finalize(index: int) -> None:
+            if index in finished or index not in calls:
+                return
+            finished.add(index)
+            slot = calls[index]
+            if on_tool_ready and slot["name"]:
+                try:
+                    on_tool_ready(index, slot["name"], slot["arguments"])
+                except Exception:
+                    pass
+
+        try:
+            for raw in resp:
+                line = raw.decode("utf-8", "replace").strip()
+                if not line or not line.startswith("data:"):
+                    continue
+                data = line[5:].strip()
+                if data in ("[DONE]", ""):
+                    # منقفلش القراءة هنا: لازم نقرا لآخر الرد عشان الاتصال يفضل صالح
+                    continue
+                try:
+                    chunk = json.loads(data)
+                except json.JSONDecodeError:
+                    continue
+                if isinstance(chunk, dict) and chunk.get("error"):
+                    raise LLMError(f"المزود رفض الطلب: {_error_text(chunk['error'])}", kind="provider")
+                choices = chunk.get("choices") or []
+                if not choices:
+                    continue
+                delta = choices[0].get("delta") or choices[0].get("message") or {}
+                text = delta.get("content")
+                if text:
+                    content_parts.append(text)
+                    if on_delta:
+                        try:
+                            on_delta(text)
+                        except Exception:
+                            pass
+                for tc in delta.get("tool_calls") or []:
+                    idx = int(tc.get("index", 0) or 0)
+                    slot = calls.setdefault(idx, {"id": "", "name": "", "arguments": ""})
+                    if tc.get("id"):
+                        slot["id"] = tc["id"]
+                    fn = tc.get("function") or {}
+                    if fn.get("name"):
+                        slot["name"] = fn["name"]
+                    if fn.get("arguments"):
+                        slot["arguments"] += fn["arguments"]
+                    for other in sorted(calls):
+                        if other < idx:
+                            finalize(other)
+        except LLMError:
+            raise
+        except (http.client.HTTPException, OSError) as exc:
+            _drop_connection(parts.scheme, parts.netloc)
+            raise LLMError(f"الاتصال بالمزود اتقطع وسط الرد: {exc}", kind="network", retryable=True) from exc
+
+        for idx in sorted(calls):
+            finalize(idx)
+
+        content = "".join(content_parts).strip()
+        tool_calls = [
+            {
+                "id": calls[i]["id"] or f"call_{i}",
+                "type": "function",
+                "function": {"name": calls[i]["name"], "arguments": calls[i]["arguments"] or "{}"},
+            }
+            for i in sorted(calls)
+            if calls[i]["name"]
+        ]
+        message = {"role": "assistant", "content": content or None}
+        if tool_calls:
+            message["tool_calls"] = tool_calls
+        if not content and not tool_calls:
+            raise LLMError("الموديل رجّع رد فاضي (من غير نص ومن غير أداة). أعدت المحاولة.", kind="empty", retryable=True)
         return message
 
     def _http_error(self, code: int, body: str, sent_tools: bool) -> LLMError:
