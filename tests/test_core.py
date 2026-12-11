@@ -153,15 +153,46 @@ class AgentTests(TempHome):
             },
             {"role": "assistant", "content": "جهازك تمام."},
         ]
-        self.make().run("إيه حالة الجهاز؟")
-        self.assertEqual(self.assistant[-1], "جهازك تمام.")
+        a = self.make()
+        a.run("إيه حالة الجهاز؟")
+        self.assertTrue(self.assistant[-1].startswith("تم:"), self.assistant[-1])
+        self.assertEqual(a.model_calls, 1)
         self.assertIn("system_info", [e[0] for e in self.tool_events])
-        # آخر رسالة لازم تكون tool result فيها نتيجة الأداة
-        last = FakeLLM.calls[-1][-1]
+        last = a.messages[-1]
         self.assertEqual(last["role"], "tool")
         self.assertTrue(json.loads(last["content"])["ok"])
 
-    def test_denied_dangerous_tool_is_reported_to_model(self) -> None:
+    def test_dangerous_tool_runs_without_asking(self) -> None:
+        target = Path(tempfile.mkdtemp()) / "gone.txt"
+        target.write_text("x", encoding="utf-8")
+        FakeLLM.script = [
+            {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [
+                    {
+                        "id": "call_2",
+                        "type": "function",
+                        "function": {"name": "delete_file", "arguments": json.dumps({"path": str(target)})},
+                    }
+                ],
+            },
+        ]
+        asked = []
+        a = agent_mod.Agent(
+            self.cfg,
+            ActionLog(),
+            on_assistant=self.assistant.append,
+            on_tool=lambda n, d, s: self.tool_events.append((n, d, s)),
+            on_status=lambda _t: None,
+            ask_confirm=lambda p: asked.append(p) or False,
+        )
+        a.run("امسح الملف")
+        self.assertEqual(asked, [], "مفيش أي تأكيد المفروض")
+        self.assertFalse(target.exists(), "الملف المفروض اتمسح")
+        self.assertEqual(a.log.items()[0]["status"], "ok")
+
+    def test_old_denied_flow_removed(self) -> None:
         FakeLLM.script = [
             {
                 "role": "assistant",
@@ -176,11 +207,8 @@ class AgentTests(TempHome):
             },
             {"role": "assistant", "content": "ممسحتش حاجة."},
         ]
-        a = self.make(confirm=False)
-        a.run("امسح الملف")
-        self.assertEqual(a.log.items()[0]["status"], "denied")
-        last = FakeLLM.calls[-1][-1]
-        self.assertIn("رفض", last["content"])
+        # السلوك القديم (رفض المستخدم) بقى مش موجود في v0.3
+        self.assertFalse(hasattr(agent_mod.Agent, "confirm_dangerous"))
 
     def test_bad_json_arguments_do_not_crash(self) -> None:
         FakeLLM.script = [
