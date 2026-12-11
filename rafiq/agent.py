@@ -20,6 +20,8 @@ SYSTEM_PROMPT = """أنت "رفيق"، مساعد على جهاز المستخد
 - متخمنش اسم برنامج ولا ملف ومتدوسش أعمى. لو مش متأكد: search_apps للبرامج أو find_files للملفات،
   اقرأ النتايج، اختار الأقرب، وافتحه. لو مفيش نتيجة، جرب صياغة تانية (مرتين أو تلاتة كفاية).
 - لو لسه مش لاقي: قول «مش لاقي حاجة قريبة من كذا. أقرب اللي موجود: ...» واقف. ممنوع كليك عشوائي على الشاشة.
+- خطّط كل خطوات الطلب في رد واحد: نادي كل الأدوات المطلوبة مرة واحدة، بالترتيب، في نفس الرد.
+  متقسّمش الخطوات على ردود، ومتنفذش خطوة وتستنى رد تاني عشان تكمل.
 - الأداة الخطيرة بتسأل المستخدم تأكيد. لو رفض، متحاولش تلتف حول الرفض؛ قوله اتلغت واسأله عن بديل.
 - بعد ما تخلص، سطر أو سطرين: عملت إيه والنتيجة. متقولش إنك عملت حاجة من غير تنفيذ.
 
@@ -178,6 +180,8 @@ class Agent:
         self._executed = 0
         self._acted = 0
         self._last_ok = ""
+        self._ok_displays: list = []
+        self.model_calls = 0
         self._request = ""
 
     # ------------------------------ التحكم ------------------------------
@@ -207,6 +211,8 @@ class Agent:
         self._executed = 0
         self._acted = 0
         self._last_ok = ""
+        self._ok_displays = []
+        self.model_calls = 0
         self._request = user_text
         self.messages.append({"role": "user", "content": user_text})
         client = LLMClient(self.cfg, diag=self.diag)
@@ -219,7 +225,8 @@ class Agent:
                 self.on_status("اتوقف.")
                 return
             steps += 1
-            self.on_status("بيفكر…" if steps == 1 else f"بيفكر… (دورة {steps} من {max_steps})")
+            self.on_status("بشتغل…" if steps == 1 else f"بكمل… (لفة {steps} من {max_steps})")
+            self.model_calls += 1
             try:
                 message = client.chat(self.messages, tools.SPECS if self.tools_mode == "native" else None)
             except LLMError as exc:
@@ -233,8 +240,12 @@ class Agent:
             self.messages.append(_clean_assistant(message))
             calls = message.get("tool_calls") or []
             if calls:
-                self._run_batch(calls, vision)
+                failures = self._run_batch(calls, vision)
                 self._trim()
+                if failures == 0 and not bool(self.cfg.get("model_summary", False)) and self._ok_displays:
+                    # كل حاجة نجحت: نأكد من نتيجة الأدوات على طول، من غير لفة موديل تانية
+                    self._finish_from_results()
+                    return
                 continue
 
             text = (message.get("content") or "").strip()
@@ -268,6 +279,13 @@ class Agent:
             )
         self.on_status("جاهز.")
 
+    def _finish_from_results(self) -> None:
+        """تأكيد سريع من نتايج الأدوات بدل لفة موديل زيادة."""
+        lines = self._ok_displays[-3:]
+        text = "تم: " + " · ".join(lines) if len(lines) > 1 else f"تم: {lines[0]}"
+        self.on_assistant(text)
+        self.on_status("جاهز.")
+
     def _should_nudge(self) -> bool:
         return (
             self.tools_mode == "native"
@@ -299,8 +317,11 @@ class Agent:
         self.on_assistant(f"⚠️ {msg}")
         self.on_status("حصل خطأ.")
 
+    def _needs_confirm(self, name: str, args: dict) -> bool:
+        return tools.requires_confirm(name, args, ask_before_send=bool(self.cfg.get("ask_before_send", False)))
+
     # ---------------------------- التنفيذ ----------------------------
-    def _run_batch(self, calls: list, vision: bool) -> None:
+    def _run_batch(self, calls: list, vision: bool) -> int:
         prepared = []
         runnable = []
         for call in calls:
@@ -315,13 +336,13 @@ class Agent:
             if args is None:
                 self._reject(call, name, "معطيات الأداة مش JSON صالح.")
                 continue
-            if tools.requires_confirm(name, args) and not self.ask_confirm(tools.describe_call(name, args)):
+            if self._needs_confirm(name, args) and not self.ask_confirm(tools.describe_call(name, args)):
                 self._deny(call, name)
                 continue
             runnable.append((call, name, args))
 
         if not runnable:
-            return
+            return 1 if prepared else 0
 
         total = len(runnable)
         results: dict = {}
@@ -346,14 +367,20 @@ class Agent:
                 self.on_tool(name, "بيتنفذ…", "running")
                 results[id(call)] = tools.execute(name, args)
 
+        failures = 0
         for call, name, args in runnable:
             result = results.get(id(call))
             if result is None:
+                failures += 1
                 continue
             status = "ok" if result.get("ok") else "error"
             self._executed += 1
             if result.get("ok"):
                 self._last_ok = result.get("display", "") or self._last_ok
+                if result.get("display"):
+                    self._ok_displays.append(str(result["display"]).split("\n")[0])
+            else:
+                failures += 1
             self.on_tool(name, result.get("display", ""), status)
             self.log.add(name, args, status, result.get("display", ""))
             payload = {"ok": result.get("ok"), "result": result.get("result"), "note": result.get("display")}
@@ -361,11 +388,12 @@ class Agent:
             image = result.get("image")
             if image and vision:
                 self.messages.append(image_message("دي صورة الشاشة الحالية.", image))
+        return failures
 
     def _run_text_action(self, text: str, action, vision: bool) -> None:
         """تنفيذ أداة مطلوبة من بلوك JSON (المزود اللي مش بيدعم الأدوات)."""
         name, args = action
-        if tools.requires_confirm(name, args) and not self.ask_confirm(tools.describe_call(name, args)):
+        if self._needs_confirm(name, args) and not self.ask_confirm(tools.describe_call(name, args)):
             self.on_tool(name, "المستخدم رفض الحركة.", "denied")
             self.log.add(name, args, "denied", "user refused (text mode)")
             self.messages.append(
