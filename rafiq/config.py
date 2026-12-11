@@ -21,6 +21,7 @@ DEFAULTS = {
     "confirm_dangerous": False,
     "ask_before_send": False,
     "model_summary": False,
+    "stream": True,
     "max_tokens": 512,
     "shell_timeout": 60,
     "request_timeout": 120,
