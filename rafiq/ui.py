@@ -7,7 +7,7 @@ import tkinter as tk
 from datetime import datetime
 from tkinter import messagebox, ttk
 
-from . import config, providers, voice as voice_mod
+from . import config, providers, tools, voice as voice_mod
 from .agent import Agent
 from .diag import DiagLog
 from .llm import LLMClient, LLMError
@@ -133,9 +133,12 @@ class RafiqApp:
         self._refresh_header()
         self._append(
             "system",
-            "أنا رفيق. قولي عايز إيه على الجهاز، وأنا هنفذه. "
-            "أي حركة خطيرة (حذف، أمر نظام، إغلاق الجهاز) هسألك قبلها.",
+            "أنا رفيق. قولي عايز إيه على الجهاز، وأنا هنفذه على طول من غير ما أسألك.",
         )
+        try:
+            tools.warm_app_index()
+        except Exception:
+            pass
 
     def _button(self, parent, text, cmd, color, width=12):
         return tk.Button(
@@ -212,7 +215,7 @@ class RafiqApp:
         self._append("user", text)
         self.busy = True
         self.btn_send.config(state="disabled")
-        self._set_status("بيفكر…")
+        self._set_status("بشتغل…")
         threading.Thread(target=self._work, args=(text,), daemon=True).start()
 
     def _work(self, text: str) -> None:
@@ -418,6 +421,13 @@ class SettingsDialog(tk.Toplevel):
         )
         self.model_hint.pack(fill="x", padx=12)
 
+        self.ask_send = tk.BooleanVar(value=bool(self.cfg.get("ask_before_send", False)))
+        tk.Checkbutton(
+            box, text=shape("اسألني قبل ما تبعت لحد تاني"), variable=self.ask_send,
+            bg=PANEL, fg=FG, selectcolor=PANEL, activebackground=PANEL, activeforeground=FG,
+            font=FONT_UI, anchor="e", highlightthickness=0,
+        ).pack(fill="x", padx=12, pady=2)
+
         self.vision = tk.BooleanVar(value=bool(self.cfg.get("vision", True)))
         tk.Checkbutton(
             box, text=shape("الموديل بيشوف صور (سكرين شوت)"), variable=self.vision,
@@ -609,6 +619,7 @@ class SettingsDialog(tk.Toplevel):
         cfg["api_key"] = self.api_key.get().strip()
         cfg["model"] = (self.model.get() or "").strip()
         cfg["vision"] = bool(self.vision.get())
+        cfg["ask_before_send"] = bool(self.ask_send.get())
         cfg["voice_engine"] = self.engine.get()
         idx = self.voice_combo.current()
         if 0 <= idx < len(self.voices):
