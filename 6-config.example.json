@@ -1,0 +1,19 @@
+{
+  "base_url": "https://api.openai.com/v1",
+  "api_key": "PUT-YOUR-KEY-HERE",
+  "model": "gpt-4o-mini",
+  "vision": true,
+  "temperature": 0.2,
+  "max_steps": 12,
+  "confirm_dangerous": true,
+  "shell_timeout": 60,
+  "request_timeout": 120,
+  "voice_engine": "windows",
+  "voice_name": "",
+  "voice_rate": 0,
+  "voice_force_english": false,
+  "tts_model": "tts-1",
+  "tts_voice": "alloy",
+  "tts_speed": 1.0,
+  "muted": false
+}
