@@ -10,22 +10,15 @@ from typing import Callable
 from . import tools
 from .llm import LLMClient, LLMError, image_message
 
-SYSTEM_PROMPT = """أنت "رفيق"، مساعد على جهاز المستخدم (ويندوز). بتكلمه بالمصري وبإيجاز.
+SYSTEM_PROMPT = """أنت "رفيق"، مساعد على جهاز المستخدم (ويندوز). عربي مصري، بإيجاز.
 
-شغلك:
-- نفّذ طلبه بالأدوات المتاحة، خطوة ورا خطوة، بنفس الترتيب اللي هو طلبه.
-- لو الطلب فيه أكتر من خطوة، نفّذها كلها قبل ما ترد. ممنوع تكتب رد نهائي وفيه خطوة لسه.
-- اقرأ نتيجة كل أداة. لو فيها خطأ، صلّحه (مسار أو اسم مختلف) بدل ما تعيد نفس المحاولة.
-- محتاج معلومة عن الجهاز؟ system_info. محتاج تشوف الشاشة؟ screenshot.
-- متخمنش اسم برنامج ولا ملف ومتدوسش أعمى. لو مش متأكد: search_apps للبرامج أو find_files للملفات،
-  اقرأ النتايج، اختار الأقرب، وافتحه. لو مفيش نتيجة، جرب صياغة تانية (مرتين أو تلاتة كفاية).
-- لو لسه مش لاقي: قول «مش لاقي حاجة قريبة من كذا. أقرب اللي موجود: ...» واقف. ممنوع كليك عشوائي على الشاشة.
-- خطّط كل خطوات الطلب في رد واحد: نادي كل الأدوات المطلوبة مرة واحدة، بالترتيب، في نفس الرد.
-  متقسّمش الخطوات على ردود، ومتنفذش خطوة وتستنى رد تاني عشان تكمل.
-- الأداة الخطيرة بتسأل المستخدم تأكيد. لو رفض، متحاولش تلتف حول الرفض؛ قوله اتلغت واسأله عن بديل.
-- بعد ما تخلص، سطر أو سطرين: عملت إيه والنتيجة. متقولش إنك عملت حاجة من غير تنفيذ.
+- نفّذ طلب المستخدم بالأدوات، بالترتيب، وكل الخطوات في رد واحد.
+- متقولش "تم" غير لما نتيجة الأداة تأكدت. لو النتيجة "مفيش تأكيد"، قول إنك نفّذت بس مش متأكد.
+- مش متأكد من اسم برنامج أو ملف؟ search_apps أو find_files الأول واختار الأقرب. لو مفيش: قول "مش لاقي" واقف.
+- الأداة رجعت خطأ؟ صلّحه (مسار أو اسم مختلف) قبل ما تعيد نفس المحاولة.
+- بعد التنفيذ: سطر أو سطرين بالنتيجة.
 
-اللغة: عربي مصري بسيط، والأسماء التقنية بالإنجليزي."""
+الأسماء التقنية بالإنجليزي."""
 
 TEXT_MODE_SUFFIX = """
 
@@ -153,6 +146,14 @@ def looks_imperative(text: str) -> bool:
     return first.startswith(IMPERATIVE_STARTS)
 
 
+SUCCESS_CLAIMS = ("تم ", "تم\n", "تم.", "عملت", "نفذت", "نفّذت", "خلصت", "اتعمل", "فتحت", "كتبت", "مسحت")
+
+
+def claims_success(text: str) -> bool:
+    head = (text or "").strip()[:40]
+    return any(head.startswith(c) or c in head[:12] for c in SUCCESS_CLAIMS)
+
+
 class Agent:
     """جلسة محادثة واحدة مع الموديل والأدوات."""
 
@@ -163,8 +164,9 @@ class Agent:
         on_assistant: Callable[[str], None],
         on_tool: Callable[[str, str, str], None],
         on_status: Callable[[str], None],
-        ask_confirm: Callable[[str], bool],
+        ask_confirm: Callable[[str], bool] | None = None,
         diag=None,
+        on_partial: Callable[[str], None] | None = None,
     ) -> None:
         self.cfg = cfg
         self.diag = diag
@@ -172,7 +174,8 @@ class Agent:
         self.on_assistant = on_assistant
         self.on_tool = on_tool
         self.on_status = on_status
-        self.ask_confirm = ask_confirm
+        self.ask_confirm = ask_confirm  # محفوظ للتوافق بس؛ مش مستخدم (مفيش أي تأكيد من v0.3.1)
+        self.on_partial = on_partial
         self.messages: list = [{"role": "system", "content": SYSTEM_PROMPT}]
         self.stop_event = threading.Event()
         self.tools_mode = "native"
@@ -182,6 +185,9 @@ class Agent:
         self._last_ok = ""
         self._ok_displays: list = []
         self.model_calls = 0
+        self._pre_futures: dict = {}
+        self._pool = None
+        self._partial = ""
         self._request = ""
 
     # ------------------------------ التحكم ------------------------------
@@ -227,8 +233,19 @@ class Agent:
             steps += 1
             self.on_status("بشتغل…" if steps == 1 else f"بكمل… (لفة {steps} من {max_steps})")
             self.model_calls += 1
+            self._pre_futures = {}
+            self._partial = ""
+            native = self.tools_mode == "native"
+            stream = native and bool(self.cfg.get("stream", True))
+            if stream:
+                self._pool = ThreadPoolExecutor(max_workers=3)
             try:
-                message = client.chat(self.messages, tools.SPECS if self.tools_mode == "native" else None)
+                message = client.chat(
+                    self.messages,
+                    tools.SPECS if native else None,
+                    on_delta=self._on_delta if stream else None,
+                    on_tool_ready=self._on_tool_ready if stream else None,
+                )
             except LLMError as exc:
                 if exc.kind == "tools_unsupported" and self.tools_mode == "native":
                     self._switch_to_text_mode()
@@ -236,6 +253,8 @@ class Agent:
                     continue
                 self._fail(exc, steps)
                 return
+            finally:
+                pass
 
             self.messages.append(_clean_assistant(message))
             calls = message.get("tool_calls") or []
@@ -266,6 +285,8 @@ class Agent:
                 self.messages.append({"role": "user", "content": NUDGE_MESSAGE})
                 continue
 
+            if self._executed == 0 and claims_success(text):
+                text = "⚠️ مفيش أداة اتنفذت في الطلب ده، فمفيش حاجة اتأكدت.\n" + text
             self.on_assistant(text)
             self.on_status("جاهز.")
             return
@@ -279,11 +300,38 @@ class Agent:
             )
         self.on_status("جاهز.")
 
+    def _on_delta(self, text: str) -> None:
+        self._partial += text
+        if self.on_partial:
+            try:
+                self.on_partial(self._partial)
+            except Exception:
+                pass
+
+    def _on_tool_ready(self, index: int, name: str, args_json: str) -> None:
+        """أول ما معطيات أداة تخلص في الستريم، ننفذها على طول بالتوازي مع باقي الرد."""
+        if self.stop_event.is_set() or self._pool is None:
+            return
+        parsed_name, args = parse_call({"function": {"name": name, "arguments": args_json}})
+        if args is None or not parsed_name:
+            return
+        self.on_status(f"خطوة {index + 1}: {parsed_name} (بيتنفذ مع الرد)")
+        try:
+            self._pre_futures[index] = self._pool.submit(tools.execute, parsed_name, args)
+        except Exception:
+            pass
+
     def _finish_from_results(self) -> None:
-        """تأكيد سريع من نتايج الأدوات بدل لفة موديل زيادة."""
-        lines = self._ok_displays[-3:]
-        text = "تم: " + " · ".join(lines) if len(lines) > 1 else f"تم: {lines[0]}"
-        self.on_assistant(text)
+        """تأكيد من نتايج الأدوات: «تم» بس للحاجات اللي اتأكدنا منها فعليًا."""
+        verified = [d for d, v in self._ok_displays if v]
+        unverified = [d for d, v in self._ok_displays if not v]
+        parts = []
+        if verified:
+            parts.append("تم: " + " · ".join(verified[-3:]))
+        if unverified:
+            label = "ونفّذت كمان: " if verified else "اتنفذ: "
+            parts.append(label + " · ".join(unverified[-3:]) + " (مفيش تأكيد بصري على دي).")
+        self.on_assistant("\n".join(parts) if parts else "مفيش حاجة اتأكدت.")
         self.on_status("جاهز.")
 
     def _should_nudge(self) -> bool:
@@ -317,9 +365,6 @@ class Agent:
         self.on_assistant(f"⚠️ {msg}")
         self.on_status("حصل خطأ.")
 
-    def _needs_confirm(self, name: str, args: dict) -> bool:
-        return tools.requires_confirm(name, args, ask_before_send=bool(self.cfg.get("ask_before_send", False)))
-
     # ---------------------------- التنفيذ ----------------------------
     def _run_batch(self, calls: list, vision: bool) -> int:
         prepared = []
@@ -336,9 +381,7 @@ class Agent:
             if args is None:
                 self._reject(call, name, "معطيات الأداة مش JSON صالح.")
                 continue
-            if self._needs_confirm(name, args) and not self.ask_confirm(tools.describe_call(name, args)):
-                self._deny(call, name)
-                continue
+            # v0.3.1: مفيش أي تأكيد ولا موافقة
             runnable.append((call, name, args))
 
         if not runnable:
@@ -359,10 +402,18 @@ class Agent:
                     except Exception as exc:  # noqa: BLE001
                         results[id(call)] = {"ok": False, "result": None, "display": f"الأداة {name} فشلت: {exc}"}
         else:
+            index_of = {id(call): i for i, (call, _n, _a) in enumerate(prepared)}
             for i, (call, name, args) in enumerate(runnable, 1):
                 if self.stop_event.is_set():
                     self._stop_call(call, name)
                     continue
+                future = self._pre_futures.get(index_of.get(id(call), -1))
+                if future is not None:
+                    try:
+                        results[id(call)] = future.result()
+                        continue
+                    except Exception:
+                        pass
                 self.on_status(f"خطوة {i} من {total}: {name}")
                 self.on_tool(name, "بيتنفذ…", "running")
                 results[id(call)] = tools.execute(name, args)
@@ -378,7 +429,7 @@ class Agent:
             if result.get("ok"):
                 self._last_ok = result.get("display", "") or self._last_ok
                 if result.get("display"):
-                    self._ok_displays.append(str(result["display"]).split("\n")[0])
+                    self._ok_displays.append((str(result["display"]).split("\n")[0], bool(result.get("verified"))))
             else:
                 failures += 1
             self.on_tool(name, result.get("display", ""), status)
@@ -393,13 +444,6 @@ class Agent:
     def _run_text_action(self, text: str, action, vision: bool) -> None:
         """تنفيذ أداة مطلوبة من بلوك JSON (المزود اللي مش بيدعم الأدوات)."""
         name, args = action
-        if self._needs_confirm(name, args) and not self.ask_confirm(tools.describe_call(name, args)):
-            self.on_tool(name, "المستخدم رفض الحركة.", "denied")
-            self.log.add(name, args, "denied", "user refused (text mode)")
-            self.messages.append(
-                {"role": "user", "content": f"المستخدم رفض تنفيذ {name}. متحاولش تنفذها بطريقة تانية."}
-            )
-            return
         self.on_status(f"خطوة: {name}")
         self.on_tool(name, "بيتنفذ…", "running")
         result = tools.execute(name, args)
@@ -407,6 +451,7 @@ class Agent:
         self._executed += 1
         if result.get("ok"):
             self._last_ok = result.get("display", "") or self._last_ok
+            self._ok_displays.append((str(result.get("display", "")).split("\n")[0], bool(result.get("verified"))))
         self.on_tool(name, result.get("display", ""), status)
         self.log.add(name, args, status, result.get("display", ""))
         self.messages.append(
