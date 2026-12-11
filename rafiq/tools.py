@@ -1,0 +1,448 @@
+"""طبقة الأدوات: كل أداة دالة عادية بمخطط واضح، والبرنامج ينفذها على الجهاز."""
+from __future__ import annotations
+
+import base64
+import json
+import os
+import platform
+import shutil
+import subprocess
+import time
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Dict, List
+
+from . import config
+
+# الأدوات اللي لازم تأكيد صريح قبل التنفيذ
+DANGEROUS = {"delete_file", "run_shell", "shutdown"}
+
+MAX_FILE_CHARS = 200_000
+MAX_OUTPUT_CHARS = 8_000
+
+
+class ToolError(Exception):
+    pass
+
+
+def _is_windows() -> bool:
+    return os.name == "nt"
+
+
+def _pyautogui():
+    try:
+        import pyautogui  # استيراد متأخر عشان الاختبارات تشتغل من غير شاشة
+    except Exception as exc:  # pragma: no cover - يعتمد على بيئة التشغيل
+        raise ToolError(
+            "مكتبة pyautogui مش متاحة، فالتحكم في الماوس والكيبورد مش هيشتغل. "
+            "شغّل: pip install -r requirements.txt"
+        ) from exc
+    pyautogui.FAILSAFE = True
+    pyautogui.PAUSE = 0.05
+    return pyautogui
+
+
+def _clipboard():
+    try:
+        import pyperclip
+    except Exception as exc:  # pragma: no cover
+        raise ToolError("مكتبة pyperclip مش متاحة. شغّل: pip install -r requirements.txt") from exc
+    return pyperclip
+
+
+def _ok(result: Any, display: str, image: str | None = None) -> dict:
+    out = {"ok": True, "result": result, "display": display}
+    if image:
+        out["image"] = image
+    return out
+
+
+# ----------------------------- الأدوات -----------------------------
+
+def open_app(name: str) -> dict:
+    name = str(name).strip()
+    if not name:
+        raise ToolError("اسم البرنامج فاضي.")
+    try:
+        if _is_windows():
+            subprocess.Popen(["cmd", "/c", "start", "", name], shell=False)
+        elif platform.system() == "Darwin":
+            subprocess.Popen(["open", "-a", name])
+        else:
+            subprocess.Popen([name])
+    except FileNotFoundError as exc:
+        raise ToolError(f"مش لاقي برنامج بالاسم ده: {name}") from exc
+    return _ok(name, f"فتحت البرنامج: {name}")
+
+
+def open_url(url: str) -> dict:
+    url = str(url).strip()
+    if not url:
+        raise ToolError("اللينك فاضي.")
+    if not url.startswith(("http://", "https://")):
+        url = "https://" + url
+    import webbrowser
+
+    webbrowser.open(url)
+    return _ok(url, f"فتحت اللينك في المتصفح: {url}")
+
+
+def type_text(text: str) -> dict:
+    text = str(text)
+    if not text:
+        raise ToolError("النص فاضي.")
+    pyautogui = _pyautogui()
+    if all(ord(ch) < 128 for ch in text):
+        pyautogui.write(text, interval=0.01)
+    else:
+        # العربي والأحرف اللي مش ASCII: بنلصقها من الكليبورد
+        pc = _clipboard()
+        old = ""
+        try:
+            old = pc.paste()
+        except Exception:
+            old = ""
+        pc.copy(text)
+        pyautogui.hotkey("ctrl", "v")
+        time.sleep(0.3)
+        if old:
+            try:
+                pc.copy(old)
+            except Exception:
+                pass
+    return _ok(len(text), f"كتبت {len(text)} حرف في المكان النشط.")
+
+
+def press_keys(keys: str) -> dict:
+    keys = str(keys).strip()
+    if not keys:
+        raise ToolError("مفيش مفاتيح.")
+    pyautogui = _pyautogui()
+    parts = [p.strip().lower() for p in keys.replace(" ", "").split("+") if p.strip()]
+    if len(parts) == 1:
+        pyautogui.press(parts[0])
+    else:
+        pyautogui.hotkey(*parts)
+    return _ok(keys, f"ضغطت: {keys}")
+
+
+def move_mouse(x: int, y: int, duration: float = 0.2) -> dict:
+    pyautogui = _pyautogui()
+    pyautogui.moveTo(int(x), int(y), duration=float(duration))
+    return _ok([int(x), int(y)], f"حركت الماوس لـ ({int(x)}, {int(y)}).")
+
+
+def click(x: int | None = None, y: int | None = None, button: str = "left", double: bool = False) -> dict:
+    pyautogui = _pyautogui()
+    if x is not None and y is not None:
+        pyautogui.moveTo(int(x), int(y), duration=0.15)
+    clicks = 2 if double else 1
+    pyautogui.click(button=str(button or "left"), clicks=clicks, interval=0.08)
+    where = f"عند ({int(x)}, {int(y)})" if x is not None and y is not None else "في مكان الماوس الحالي"
+    kind = "دبل كليك" if double else "كليك"
+    return _ok(True, f"{kind} بالزر {button} {where}.")
+
+
+def screenshot() -> dict:
+    pyautogui = _pyautogui()
+    config.ensure_dirs()
+    path = config.SHOT_DIR / f"shot-{datetime.now():%Y%m%d-%H%M%S}.png"
+    img = pyautogui.screenshot()
+    img.save(path)
+    data_url = ""
+    try:
+        raw = path.read_bytes()
+        if len(raw) <= 4_000_000:
+            data_url = "data:image/png;base64," + base64.b64encode(raw).decode("ascii")
+    except Exception:
+        data_url = ""
+    return _ok(str(path), f"صورت الشاشة وحفظتها في: {path}", image=data_url or None)
+
+
+def read_file(path: str) -> dict:
+    p = Path(os.path.expandvars(str(path))).expanduser()
+    if not p.exists():
+        raise ToolError(f"الملف مش موجود: {p}")
+    if p.is_dir():
+        raise ToolError(f"ده فولدر مش ملف: {p}. استخدم list_files.")
+    text = p.read_text(encoding="utf-8", errors="replace")
+    truncated = len(text) > MAX_FILE_CHARS
+    if truncated:
+        text = text[:MAX_FILE_CHARS]
+    note = f" (أول {MAX_FILE_CHARS} حرف فقط)" if truncated else ""
+    return _ok(text, f"قريت {p.name}{note}.")
+
+
+def write_file(path: str, content: str, append: bool = False) -> dict:
+    p = Path(os.path.expandvars(str(path))).expanduser()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    mode = "a" if append else "w"
+    with p.open(mode, encoding="utf-8") as fh:
+        fh.write(str(content))
+    verb = "ضفت لـ" if append else "كتبت"
+    return _ok(str(p), f"{verb} الملف: {p}")
+
+
+def list_files(path: str) -> dict:
+    p = Path(os.path.expandvars(str(path))).expanduser()
+    if not p.exists():
+        raise ToolError(f"المسار مش موجود: {p}")
+    if p.is_file():
+        return _ok([p.name], f"{p.name} ملف واحد.")
+    rows = []
+    for child in sorted(p.iterdir(), key=lambda c: (not c.is_dir(), c.name.lower()))[:200]:
+        rows.append(("📁 " if child.is_dir() else "📄 ") + child.name)
+    return _ok(rows, f"في {p} عدد {len(rows)} عنصر.")
+
+
+def move_file(src: str, dst: str) -> dict:
+    s = Path(os.path.expandvars(str(src))).expanduser()
+    d = Path(os.path.expandvars(str(dst))).expanduser()
+    if not s.exists():
+        raise ToolError(f"المصدر مش موجود: {s}")
+    d.parent.mkdir(parents=True, exist_ok=True)
+    shutil.move(str(s), str(d))
+    return _ok(str(d), f"نقلت {s.name} إلى {d}")
+
+
+def delete_file(path: str) -> dict:
+    p = Path(os.path.expandvars(str(path))).expanduser()
+    if not p.exists():
+        raise ToolError(f"مفيش حاجة بالمسار ده: {p}")
+    if p.is_dir():
+        shutil.rmtree(p)
+        return _ok(str(p), f"مسحت الفولدر: {p}")
+    p.unlink()
+    return _ok(str(p), f"مسحت الملف: {p}")
+
+
+def run_shell(command: str) -> dict:
+    command = str(command).strip()
+    if not command:
+        raise ToolError("الأمر فاضي.")
+    timeout = int(config.load().get("shell_timeout", 60))
+    try:
+        proc = subprocess.run(
+            command,
+            shell=True,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            encoding="utf-8",
+            errors="replace",
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise ToolError(f"الأمر خد أكتر من {timeout} ثانية واتوقف.") from exc
+    out = (proc.stdout or "")[-MAX_OUTPUT_CHARS:]
+    err = (proc.stderr or "")[-MAX_OUTPUT_CHARS:]
+    result = {"returncode": proc.returncode, "stdout": out, "stderr": err}
+    display = f"الأمر رجّع كود {proc.returncode}." + (f"\n{out[:400]}" if out else "")
+    return _ok(result, display)
+
+
+def clipboard_get() -> dict:
+    text = _clipboard().paste()
+    return _ok(text, "قريت الكليبورد.")
+
+
+def clipboard_set(text: str) -> dict:
+    _clipboard().copy(str(text))
+    return _ok(True, f"حطيت {len(str(text))} حرف في الكليبورد.")
+
+
+def system_info() -> dict:
+    info: Dict[str, Any] = {
+        "time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "weekday": datetime.now().strftime("%A"),
+        "platform": f"{platform.system()} {platform.release()}",
+        "machine": platform.machine(),
+        "user": os.environ.get("USERNAME") or os.environ.get("USER", ""),
+    }
+    try:
+        usage = shutil.disk_usage(str(Path.home().anchor or "/"))
+        info["disk_total_gb"] = round(usage.total / 1e9, 1)
+        info["disk_free_gb"] = round(usage.free / 1e9, 1)
+    except Exception:
+        pass
+    info["battery_percent"], info["plugged_in"] = _battery()
+    return _ok(info, "جبت وقت الجهاز وحالته.")
+
+
+def _battery():
+    if not _is_windows():
+        return None, None
+    try:  # pragma: no cover - Windows only
+        import ctypes
+
+        class PowerStatus(ctypes.Structure):
+            _fields_ = [
+                ("ACLineStatus", ctypes.c_ubyte),
+                ("BatteryFlag", ctypes.c_ubyte),
+                ("BatteryLifePercent", ctypes.c_ubyte),
+                ("Reserved1", ctypes.c_ubyte),
+                ("BatteryLifeTime", ctypes.c_ulong),
+                ("BatteryFullLifeTime", ctypes.c_ulong),
+            ]
+
+        status = PowerStatus()
+        if ctypes.windll.kernel32.GetSystemPowerStatus(ctypes.byref(status)):
+            pct = None if status.BatteryLifePercent == 255 else int(status.BatteryLifePercent)
+            return pct, status.ACLineStatus == 1
+    except Exception:
+        pass
+    return None, None
+
+
+def lock_screen() -> dict:
+    if _is_windows():
+        import ctypes
+
+        ctypes.windll.user32.LockWorkStation()
+    elif platform.system() == "Darwin":
+        subprocess.Popen(["pmset", "displaysleepnow"])
+    else:
+        subprocess.Popen(["xdg-screensaver", "lock"])
+    return _ok(True, "قفلت الجهاز.")
+
+
+def shutdown(mode: str = "shutdown") -> dict:
+    mode = str(mode or "shutdown").lower()
+    if _is_windows():
+        if mode == "restart":
+            subprocess.Popen(["shutdown", "/r", "/t", "60"])
+        elif mode == "cancel":
+            subprocess.Popen(["shutdown", "/a"])
+        else:
+            subprocess.Popen(["shutdown", "/s", "/t", "60"])
+    else:
+        if mode == "restart":
+            subprocess.Popen(["shutdown", "-r", "+1"])
+        elif mode == "cancel":
+            subprocess.Popen(["shutdown", "-c"])
+        else:
+            subprocess.Popen(["shutdown", "-h", "+1"])
+    if mode == "cancel":
+        return _ok(mode, "ألغيت أمر الإغلاق.")
+    verb = "إعادة تشغيل" if mode == "restart" else "إغلاق"
+    return _ok(mode, f"جهزت أمر {verb} الجهاز بعد 60 ثانية. تقدر تلغيه بـ shutdown cancel.")
+
+
+def wait(seconds: float) -> dict:
+    s = max(0.0, min(float(seconds), 60.0))
+    time.sleep(s)
+    return _ok(s, f"استنيت {s:g} ثانية.")
+
+
+# ----------------------------- التسجيل -----------------------------
+
+IMPL = {
+    "open_app": open_app,
+    "open_url": open_url,
+    "type_text": type_text,
+    "press_keys": press_keys,
+    "move_mouse": move_mouse,
+    "click": click,
+    "screenshot": screenshot,
+    "read_file": read_file,
+    "write_file": write_file,
+    "list_files": list_files,
+    "move_file": move_file,
+    "delete_file": delete_file,
+    "run_shell": run_shell,
+    "clipboard_get": clipboard_get,
+    "clipboard_set": clipboard_set,
+    "system_info": system_info,
+    "lock_screen": lock_screen,
+    "shutdown": shutdown,
+    "wait": wait,
+}
+
+
+def _spec(name: str, desc: str, props: dict, required: list) -> dict:
+    return {
+        "type": "function",
+        "function": {
+            "name": name,
+            "description": desc,
+            "parameters": {"type": "object", "properties": props, "required": required},
+        },
+    }
+
+
+S = {"type": "string"}
+I = {"type": "integer"}
+N = {"type": "number"}
+B = {"type": "boolean"}
+
+SPECS: List[dict] = [
+    _spec("open_app", "يفتح برنامج أو تطبيق على الجهاز بالاسم (مثال: notepad, chrome, calc).", {"name": S}, ["name"]),
+    _spec("open_url", "يفتح لينك في المتصفح الافتراضي.", {"url": S}, ["url"]),
+    _spec("type_text", "يكتب نص في المكان النشط (يدعم العربي).", {"text": S}, ["text"]),
+    _spec("press_keys", "يضغط مفتاح أو اختصار، مثال: enter أو ctrl+s أو alt+tab.", {"keys": S}, ["keys"]),
+    _spec("move_mouse", "يحرك الماوس لإحداثيات الشاشة.", {"x": I, "y": I, "duration": N}, ["x", "y"]),
+    _spec(
+        "click",
+        "كليك بالماوس، ويقدر يحرك الماوس للإحداثيات الأول. double=true للنقر المزدوج.",
+        {"x": I, "y": I, "button": S, "double": B},
+        [],
+    ),
+    _spec("screenshot", "يصوّر الشاشة ويرجعها للموديل لو الموديل بيشوف صور.", {}, []),
+    _spec("read_file", "يقرأ محتوى ملف نصي من مسار على الجهاز.", {"path": S}, ["path"]),
+    _spec(
+        "write_file",
+        "يكتب نص في ملف (وينشئ الفولدرات لو مش موجودة). append=true يضيف لآخر الملف.",
+        {"path": S, "content": S, "append": B},
+        ["path", "content"],
+    ),
+    _spec("list_files", "يعرض محتويات فولدر.", {"path": S}, ["path"]),
+    _spec("move_file", "ينقل أو يعيد تسمية ملف/فولدر.", {"src": S, "dst": S}, ["src", "dst"]),
+    _spec("delete_file", "يحذف ملف أو فولدر نهائيًا. أداة خطيرة تحتاج تأكيد المستخدم.", {"path": S}, ["path"]),
+    _spec("run_shell", "يشغّل أمر في الـshell (cmd على ويندوز). أداة خطيرة تحتاج تأكيد.", {"command": S}, ["command"]),
+    _spec("clipboard_get", "يقرأ اللي في الكليبورد.", {}, []),
+    _spec("clipboard_set", "يحط نص في الكليبورد.", {"text": S}, ["text"]),
+    _spec("system_info", "وقت الجهاز، النهاردة إيه، البطارية، المساحة الفاضية.", {}, []),
+    _spec("lock_screen", "يقفل الجهاز.", {}, []),
+    _spec(
+        "shutdown",
+        "إغلاق أو إعادة تشغيل الجهاز بعد 60 ثانية، أو إلغاء الأمر. خطيرة تحتاج تأكيد.",
+        {"mode": {"type": "string", "enum": ["shutdown", "restart", "cancel"]}},
+        ["mode"],
+    ),
+    _spec("wait", "يستنى عدد ثواني (بحد أقصى 60).", {"seconds": N}, ["seconds"]),
+]
+
+
+def needs_confirm(name: str) -> bool:
+    return name in DANGEROUS
+
+
+def execute(name: str, args: dict) -> dict:
+    """ينفذ أداة ويرجع dict فيه ok و result و display (و image لو موجودة)."""
+    func = IMPL.get(name)
+    if func is None:
+        return {"ok": False, "result": None, "display": f"أداة غير معروفة: {name}"}
+    if not isinstance(args, dict):
+        args = {}
+    try:
+        return func(**args)
+    except ToolError as exc:
+        return {"ok": False, "result": None, "display": str(exc)}
+    except TypeError as exc:
+        return {"ok": False, "result": None, "display": f"وسايط الأداة {name} غلط: {exc}"}
+    except Exception as exc:  # noqa: BLE001 - أي خطأ لازم يرجع للموديل مش يوقع البرنامج
+        return {"ok": False, "result": None, "display": f"الأداة {name} فشلت: {exc}"}
+
+
+def describe_call(name: str, args: dict) -> str:
+    """وصف عربي مقروء للحركة قبل تنفيذها، بيظهر في نافذة التأكيد."""
+    try:
+        pretty = json.dumps(args, ensure_ascii=False, indent=2)
+    except Exception:
+        pretty = str(args)
+    labels = {
+        "delete_file": "حذف ملف/فولدر نهائيًا",
+        "run_shell": "تشغيل أمر في الـshell",
+        "shutdown": "إغلاق/إعادة تشغيل الجهاز",
+    }
+    label = labels.get(name, name)
+    return f"{label}\n\nالأداة: {name}\nالمعطيات:\n{pretty}"
