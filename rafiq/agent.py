@@ -17,6 +17,9 @@ SYSTEM_PROMPT = """أنت "رفيق"، مساعد على جهاز المستخد
 - لو الطلب فيه أكتر من خطوة، نفّذها كلها قبل ما ترد. ممنوع تكتب رد نهائي وفيه خطوة لسه.
 - اقرأ نتيجة كل أداة. لو فيها خطأ، صلّحه (مسار أو اسم مختلف) بدل ما تعيد نفس المحاولة.
 - محتاج معلومة عن الجهاز؟ system_info. محتاج تشوف الشاشة؟ screenshot.
+- متخمنش اسم برنامج ولا ملف ومتدوسش أعمى. لو مش متأكد: search_apps للبرامج أو find_files للملفات،
+  اقرأ النتايج، اختار الأقرب، وافتحه. لو مفيش نتيجة، جرب صياغة تانية (مرتين أو تلاتة كفاية).
+- لو لسه مش لاقي: قول «مش لاقي حاجة قريبة من كذا. أقرب اللي موجود: ...» واقف. ممنوع كليك عشوائي على الشاشة.
 - الأداة الخطيرة بتسأل المستخدم تأكيد. لو رفض، متحاولش تلتف حول الرفض؛ قوله اتلغت واسأله عن بديل.
 - بعد ما تخلص، سطر أو سطرين: عملت إيه والنتيجة. متقولش إنك عملت حاجة من غير تنفيذ.
 
@@ -159,8 +162,10 @@ class Agent:
         on_tool: Callable[[str, str, str], None],
         on_status: Callable[[str], None],
         ask_confirm: Callable[[str], bool],
+        diag=None,
     ) -> None:
         self.cfg = cfg
+        self.diag = diag
         self.log = action_log
         self.on_assistant = on_assistant
         self.on_tool = on_tool
@@ -172,6 +177,7 @@ class Agent:
         self._nudged = False
         self._executed = 0
         self._acted = 0
+        self._last_ok = ""
         self._request = ""
 
     # ------------------------------ التحكم ------------------------------
@@ -200,9 +206,10 @@ class Agent:
         self._nudged = False
         self._executed = 0
         self._acted = 0
+        self._last_ok = ""
         self._request = user_text
         self.messages.append({"role": "user", "content": user_text})
-        client = LLMClient(self.cfg)
+        client = LLMClient(self.cfg, diag=self.diag)
         max_steps = max(1, int(self.cfg.get("max_steps", 12)))
         vision = bool(self.cfg.get("vision", True))
         steps = 0
@@ -252,10 +259,13 @@ class Agent:
             self.on_status("جاهز.")
             return
 
-        self.on_assistant(
-            f"وصلت للحد الأقصى ({max_steps} دورة) من غير ما أخلص الطلب. "
-            "جرب تقسّمه لخطوات أصغر، أو زوّد max_steps من الإعدادات."
-        )
+        if self._last_ok:
+            self.on_assistant(f"تم: {self._last_ok}")
+        else:
+            self.on_assistant(
+                f"وصلت للحد الأقصى ({max_steps} دورة) من غير ما أخلص الطلب. "
+                "جرب تقسّمه لخطوات أصغر، أو زوّد max_steps من الإعدادات."
+            )
         self.on_status("جاهز.")
 
     def _should_nudge(self) -> bool:
@@ -268,6 +278,13 @@ class Agent:
 
     def _fail(self, exc: LLMError, step: int) -> None:
         kind = getattr(exc, "kind", "error")
+        if self._last_ok:
+            # حاجة اتنفذت فعلًا: نأكد منها بدل ما نقول الموديل مردش
+            self.log.add("llm", {"step": step, "kind": kind}, "error", str(exc))
+            self.on_tool("llm", f"الموديل اتأخر/فشل بعد ما نفّذ: {self._last_ok}", "error")
+            self.on_assistant(f"تم: {self._last_ok}")
+            self.on_status("جاهز.")
+            return
         if kind == "empty":
             msg = (
                 "الموديل رجّع رد فاضي أكتر من مرة. جرب موديل تاني، أو ابعت الطلب بصيغة أوضح، "
@@ -298,7 +315,7 @@ class Agent:
             if args is None:
                 self._reject(call, name, "معطيات الأداة مش JSON صالح.")
                 continue
-            if tools.needs_confirm(name) and not self.ask_confirm(tools.describe_call(name, args)):
+            if tools.requires_confirm(name, args) and not self.ask_confirm(tools.describe_call(name, args)):
                 self._deny(call, name)
                 continue
             runnable.append((call, name, args))
@@ -335,6 +352,8 @@ class Agent:
                 continue
             status = "ok" if result.get("ok") else "error"
             self._executed += 1
+            if result.get("ok"):
+                self._last_ok = result.get("display", "") or self._last_ok
             self.on_tool(name, result.get("display", ""), status)
             self.log.add(name, args, status, result.get("display", ""))
             payload = {"ok": result.get("ok"), "result": result.get("result"), "note": result.get("display")}
@@ -346,7 +365,7 @@ class Agent:
     def _run_text_action(self, text: str, action, vision: bool) -> None:
         """تنفيذ أداة مطلوبة من بلوك JSON (المزود اللي مش بيدعم الأدوات)."""
         name, args = action
-        if tools.needs_confirm(name) and not self.ask_confirm(tools.describe_call(name, args)):
+        if tools.requires_confirm(name, args) and not self.ask_confirm(tools.describe_call(name, args)):
             self.on_tool(name, "المستخدم رفض الحركة.", "denied")
             self.log.add(name, args, "denied", "user refused (text mode)")
             self.messages.append(
@@ -358,6 +377,8 @@ class Agent:
         result = tools.execute(name, args)
         status = "ok" if result.get("ok") else "error"
         self._executed += 1
+        if result.get("ok"):
+            self._last_ok = result.get("display", "") or self._last_ok
         self.on_tool(name, result.get("display", ""), status)
         self.log.add(name, args, status, result.get("display", ""))
         self.messages.append(
