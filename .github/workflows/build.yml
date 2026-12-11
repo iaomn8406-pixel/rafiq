@@ -29,6 +29,17 @@ jobs:
       - name: Build exe
         run: pyinstaller Rafiq.spec --noconfirm
 
+      - name: Self-test the built exe
+        shell: pwsh
+        run: |
+          $report = Join-Path $PWD "selftest.txt"
+          Start-Process -FilePath "dist/Rafiq/Rafiq.exe" -ArgumentList "--selftest", $report -Wait
+          for ($i = 0; $i -lt 20 -and -not (Test-Path $report); $i++) { Start-Sleep -Milliseconds 500 }
+          if (-not (Test-Path $report)) { throw "selftest did not write a report" }
+          Get-Content $report
+          if (-not (Select-String -Path $report -Pattern "shape_ok: True" -Quiet)) { throw "Arabic shaping broken inside the exe" }
+          if (-not (Select-String -Path $report -Pattern "paste_hooks: ok" -Quiet)) { throw "Paste hooks broken inside the exe" }
+
       - name: Zip build
         shell: pwsh
         run: Compress-Archive -Path dist/Rafiq/* -DestinationPath Rafiq-windows-x64.zip
