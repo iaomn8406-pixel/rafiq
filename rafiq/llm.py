@@ -1,10 +1,81 @@
 """طبقة الموديل: أي مزود متوافق مع OpenAI، مع إعادة محاولة ورسائل خطأ فيها السبب الحقيقي."""
 from __future__ import annotations
 
+import http.client
 import json
+import threading
 import time
 import urllib.error
 import urllib.request
+from urllib.parse import urlparse
+
+_CONNECTIONS: dict = {}
+_CONN_LOCK = threading.Lock()
+_TOOLS_JSON_CACHE: dict = {}
+
+
+def _tools_json(tools) -> str:
+    """سكيما الأدوات بتتحول لـJSON مرة واحدة وتتخزن (مش كل لفة)."""
+    key = id(tools)
+    cached = _TOOLS_JSON_CACHE.get(key)
+    if cached is None:
+        cached = json.dumps(tools, ensure_ascii=False, separators=(",", ":"))
+        _TOOLS_JSON_CACHE[key] = cached
+    return cached
+
+
+def _build_body(payload: dict, tools) -> bytes:
+    if not tools:
+        return json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    head = {k: v for k, v in payload.items() if k != "tools"}
+    prefix = json.dumps(head, ensure_ascii=False)
+    body = prefix[:-1] + ',"tools":' + _tools_json(tools) + ',"tool_choice":"auto"}'
+    return body.encode("utf-8")
+
+
+def _connection(scheme: str, netloc: str, timeout: float):
+    key = (scheme, netloc)
+    with _CONN_LOCK:
+        conn = _CONNECTIONS.get(key)
+        if conn is None:
+            cls = http.client.HTTPSConnection if scheme == "https" else http.client.HTTPConnection
+            conn = cls(netloc, timeout=timeout)
+            _CONNECTIONS[key] = conn
+    conn.timeout = timeout
+    return conn
+
+
+def _drop_connection(scheme: str, netloc: str) -> None:
+    with _CONN_LOCK:
+        conn = _CONNECTIONS.pop((scheme, netloc), None)
+    if conn is not None:
+        try:
+            conn.close()
+        except Exception:
+            pass
+
+
+def _request(url: str, headers: dict, body: bytes, timeout: float):
+    """POST على اتصال متبقّي مفتوح (keep-alive)، مع إعادة محاولة واحدة لو الاتصال اتقفل."""
+    parts = urlparse(url)
+    path = parts.path or "/"
+    if parts.query:
+        path += "?" + parts.query
+    last_error = None
+    for attempt in (1, 2):
+        conn = _connection(parts.scheme, parts.netloc, timeout)
+        try:
+            conn.request("POST", path, body=body, headers=headers)
+            resp = conn.getresponse()
+            data = resp.read()
+            return resp.status, data
+        except (http.client.HTTPException, OSError) as exc:
+            last_error = exc
+            _drop_connection(parts.scheme, parts.netloc)
+            if attempt == 2:
+                break
+    raise last_error  # type: ignore[misc]
+
 
 RETRYABLE_STATUS = {408, 409, 425, 429, 500, 502, 503, 504, 520, 522, 524}
 TOOLS_HINTS = (
@@ -38,6 +109,7 @@ class LLMClient:
         self.temperature = float(cfg.get("temperature", 0.2))
         self.timeout = int(cfg.get("request_timeout", 120))
         self.max_retries = int(cfg.get("max_retries", 2))
+        self.max_tokens = int(cfg.get("max_tokens", 512) or 0)
         self.backoff = float(cfg.get("retry_backoff", 1.2))
         self.diag = diag
 
@@ -72,38 +144,28 @@ class LLMClient:
         if not self.api_key:
             raise LLMError("مفيش مفتاح API. افتح الإعدادات وحط المفتاح الأول.", kind="auth")
         payload = {"model": self.model, "messages": messages, "temperature": self.temperature}
+        if self.max_tokens:
+            payload["max_tokens"] = int(self.max_tokens)
         if tools:
             payload["tools"] = tools
             payload["tool_choice"] = "auto"
 
-        req = urllib.request.Request(
-            self.endpoint,
-            data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-            headers={"Content-Type": "application/json", "Authorization": f"Bearer {self.api_key}"},
-            method="POST",
-        )
+        headers = {
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {self.api_key}",
+            "Accept": "application/json",
+        }
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
-                raw = resp.read().decode("utf-8", "replace")
-        except urllib.error.HTTPError as exc:
-            body = ""
-            try:
-                body = exc.read().decode("utf-8", "replace")
-            except Exception:
-                pass
-            raise self._http_error(exc.code, body, bool(tools)) from exc
-        except urllib.error.URLError as exc:
+            status, data = _request(self.endpoint, headers, _build_body(payload, tools), self.timeout)
+        except (http.client.HTTPException, OSError) as exc:
             raise LLMError(
-                f"مش قادر أوصل للمزود ({self.base_url}). اتأكد من الإنترنت ومن عنوان المزود.\n{exc.reason}",
+                f"مش قادر أوصل للمزود ({self.base_url}). اتأكد من الإنترنت ومن عنوان المزود.\n{exc}",
                 kind="network",
                 retryable=True,
             ) from exc
-        except TimeoutError as exc:
-            raise LLMError(
-                "المزود اتأخر في الرد. جرب تاني أو زوّد request_timeout من الإعدادات.",
-                kind="timeout",
-                retryable=True,
-            ) from exc
+        raw = data.decode("utf-8", "replace")
+        if status >= 400:
+            raise self._http_error(status, raw, bool(tools))
 
         try:
             data = json.loads(raw)
