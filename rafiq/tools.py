@@ -58,8 +58,9 @@ def _clipboard():
     return pyperclip
 
 
-def _ok(result: Any, display: str, image: str | None = None) -> dict:
-    out = {"ok": True, "result": result, "display": display}
+def _ok(result: Any, display: str, image: str | None = None, verified: bool = True) -> dict:
+    """verified: هل اتأكدنا من النتيجة بحاجة ملموسة (ملف موجود، نافذة اتفتحت، كود خروج)؟"""
+    out = {"ok": True, "result": result, "display": display, "verified": bool(verified)}
     if image:
         out["image"] = image
     return out
@@ -82,8 +83,10 @@ def open_app(name: str) -> dict:
     except FileNotFoundError as exc:
         raise ToolError(f"مش لاقي برنامج بالاسم ده: {name}") from exc
     opened = _wait_for_new_window(before, timeout=3.0)
-    note = "" if opened or not _is_windows() else " (النافذة اتأخرت، بس الأمر اتبعت)"
-    return _ok(name, f"فتحت البرنامج: {name}{note}")
+    if opened:
+        return _ok(name, f"فتحت البرنامج: {name} (اتأكدت إن نافذة جديدة ظهرت)", verified=True)
+    note = " (اتبعت الأمر بس مش متأكد إن النافذة فتحت)" if _is_windows() else " (مفيش تأكيد بصري على النظام ده)"
+    return _ok(name, f"أرسلت أمر فتح {name}{note}", verified=False)
 
 
 def open_url(url: str) -> dict:
@@ -94,8 +97,12 @@ def open_url(url: str) -> dict:
         url = "https://" + url
     import webbrowser
 
+    before = _foreground_window()
     webbrowser.open(url)
-    return _ok(url, f"فتحت اللينك في المتصفح: {url}")
+    opened = _wait_for_new_window(before, timeout=2.0)
+    if opened:
+        return _ok(url, f"فتحت اللينك: {url} (اتأكدت إن نافذة المتصفح جت للمقدمة)", verified=True)
+    return _ok(url, f"أرسلت اللينك للمتصفح: {url} (مفيش تأكيد إن الصفحة فتحت)", verified=False)
 
 
 def type_text(text: str) -> dict:
@@ -121,7 +128,7 @@ def type_text(text: str) -> dict:
                 pc.copy(old)
             except Exception:
                 pass
-    return _ok(len(text), f"كتبت {len(text)} حرف في المكان النشط.")
+    return _ok(len(text), f"كتبت {len(text)} حرف في المكان النشط (مش متأكد إن النص ظهر — دي حركة كيبورد).", verified=False)
 
 
 def press_keys(keys: str) -> dict:
@@ -134,13 +141,13 @@ def press_keys(keys: str) -> dict:
         pyautogui.press(parts[0])
     else:
         pyautogui.hotkey(*parts)
-    return _ok(keys, f"ضغطت: {keys}")
+    return _ok(keys, f"ضغطت: {keys} (حركة كيبورد، مفيش تأكيد بصري).", verified=False)
 
 
 def move_mouse(x: int, y: int, duration: float = 0.2) -> dict:
     pyautogui = _pyautogui()
     pyautogui.moveTo(int(x), int(y), duration=float(duration))
-    return _ok([int(x), int(y)], f"حركت الماوس لـ ({int(x)}, {int(y)}).")
+    return _ok([int(x), int(y)], f"حركت الماوس لـ ({int(x)}, {int(y)}).", verified=False)
 
 
 def click(x: int | None = None, y: int | None = None, button: str = "left", double: bool = False) -> dict:
@@ -151,7 +158,7 @@ def click(x: int | None = None, y: int | None = None, button: str = "left", doub
     pyautogui.click(button=str(button or "left"), clicks=clicks, interval=0.08)
     where = f"عند ({int(x)}, {int(y)})" if x is not None and y is not None else "في مكان الماوس الحالي"
     kind = "دبل كليك" if double else "كليك"
-    return _ok(True, f"{kind} بالزر {button} {where}.")
+    return _ok(True, f"{kind} بالزر {button} {where} (مفيش تأكيد إن اللي تحته اتنفذ).", verified=False)
 
 
 def screenshot() -> dict:
@@ -191,7 +198,12 @@ def write_file(path: str, content: str, append: bool = False) -> dict:
     with p.open(mode, encoding="utf-8") as fh:
         fh.write(str(content))
     verb = "ضفت لـ" if append else "كتبت"
-    return _ok(str(p), f"{verb} الملف: {p}")
+    try:
+        size = p.stat().st_size
+        verified = size > 0 or not str(content)
+    except OSError:
+        size, verified = 0, False
+    return _ok(str(p), f"{verb} الملف: {p} ({size} بايت)", verified=verified)
 
 
 def list_files(path: str) -> dict:
@@ -213,7 +225,8 @@ def move_file(src: str, dst: str) -> dict:
         raise ToolError(f"المصدر مش موجود: {s}")
     d.parent.mkdir(parents=True, exist_ok=True)
     shutil.move(str(s), str(d))
-    return _ok(str(d), f"نقلت {s.name} إلى {d}")
+    verified = d.exists() and not s.exists()
+    return _ok(str(d), f"نقلت {s.name} إلى {d}", verified=verified)
 
 
 def delete_file(path: str) -> dict:
@@ -222,9 +235,9 @@ def delete_file(path: str) -> dict:
         raise ToolError(f"مفيش حاجة بالمسار ده: {p}")
     if p.is_dir():
         shutil.rmtree(p)
-        return _ok(str(p), f"مسحت الفولدر: {p}")
+        return _ok(str(p), f"مسحت الفولدر: {p}", verified=not p.exists())
     p.unlink()
-    return _ok(str(p), f"مسحت الملف: {p}")
+    return _ok(str(p), f"مسحت الملف: {p}", verified=not p.exists())
 
 
 def run_shell(command: str) -> dict:
@@ -248,17 +261,17 @@ def run_shell(command: str) -> dict:
     err = (proc.stderr or "")[-MAX_OUTPUT_CHARS:]
     result = {"returncode": proc.returncode, "stdout": out, "stderr": err}
     display = f"الأمر رجّع كود {proc.returncode}." + (f"\n{out[:400]}" if out else "")
-    return _ok(result, display)
+    return _ok(result, display, verified=proc.returncode == 0)
 
 
 def clipboard_get() -> dict:
     text = _clipboard().paste()
-    return _ok(text, "قريت الكليبورد.")
+    return _ok(text, "قريت الكليبورد.", verified=True)
 
 
 def clipboard_set(text: str) -> dict:
     _clipboard().copy(str(text))
-    return _ok(True, f"حطيت {len(str(text))} حرف في الكليبورد.")
+    return _ok(True, f"حطيت {len(str(text))} حرف في الكليبورد.", verified=True)
 
 
 def system_info() -> dict:
@@ -313,7 +326,7 @@ def lock_screen() -> dict:
         subprocess.Popen(["pmset", "displaysleepnow"])
     else:
         subprocess.Popen(["xdg-screensaver", "lock"])
-    return _ok(True, "قفلت الجهاز.")
+    return _ok(True, "أرسلت أمر قفل الجهاز (مش متأكد إنه اتقفل).", verified=False)
 
 
 def shutdown(mode: str = "shutdown") -> dict:
@@ -335,7 +348,7 @@ def shutdown(mode: str = "shutdown") -> dict:
     if mode == "cancel":
         return _ok(mode, "ألغيت أمر الإغلاق.")
     verb = "إعادة تشغيل" if mode == "restart" else "إغلاق"
-    return _ok(mode, f"جهزت أمر {verb} الجهاز بعد 60 ثانية. تقدر تلغيه بـ shutdown cancel.")
+    return _ok(mode, f"جهزت أمر {verb} الجهاز بعد 60 ثانية. تقدر تلغيه بـ shutdown cancel.", verified=False)
 
 
 def wait(seconds: float) -> dict:
@@ -544,9 +557,7 @@ def is_send_tool(name: str) -> bool:
 
 
 def requires_confirm(name: str, args: dict, ask_before_send: bool = False) -> bool:
-    """مفيش تأكيد للحركات المحلية. السويتش بيخص الإرسال لحد تاني بس."""
-    if ask_before_send and is_send_tool(name):
-        return True
+    """من v0.3.1: مفيش أي تأكيد ولا موافقة، لا محلي ولا إرسال."""
     return False
 
 
@@ -653,17 +664,17 @@ def execute(name: str, args: dict) -> dict:
     """ينفذ أداة ويرجع dict فيه ok و result و display (و image لو موجودة)."""
     func = IMPL.get(name)
     if func is None:
-        return {"ok": False, "result": None, "display": f"أداة غير معروفة: {name}"}
+        return {"ok": False, "result": None, "display": f"أداة غير معروفة: {name}", "verified": False}
     if not isinstance(args, dict):
         args = {}
     try:
         return func(**args)
     except ToolError as exc:
-        return {"ok": False, "result": None, "display": str(exc)}
+        return {"ok": False, "result": None, "display": str(exc), "verified": False}
     except TypeError as exc:
-        return {"ok": False, "result": None, "display": f"وسايط الأداة {name} غلط: {exc}"}
+        return {"ok": False, "result": None, "display": f"وسايط الأداة {name} غلط: {exc}", "verified": False}
     except Exception as exc:  # noqa: BLE001 - أي خطأ لازم يرجع للموديل مش يوقع البرنامج
-        return {"ok": False, "result": None, "display": f"الأداة {name} فشلت: {exc}"}
+        return {"ok": False, "result": None, "display": f"الأداة {name} فشلت: {exc}", "verified": False}
 
 
 def describe_call(name: str, args: dict) -> str:
