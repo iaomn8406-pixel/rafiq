@@ -4,6 +4,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import re
 import platform
 import shutil
 import subprocess
@@ -18,7 +19,7 @@ from . import config
 DANGEROUS = {"delete_file", "run_shell", "shutdown"}
 
 # أدوات قراءة بس: ينفع تتنفذ مع بعض في نفس الدورة من غير ترتيب
-READONLY = {"system_info", "read_file", "list_files", "clipboard_get"}
+READONLY = {"system_info", "read_file", "list_files", "clipboard_get", "search_apps", "find_files"}
 
 MAX_FILE_CHARS = 200_000
 MAX_OUTPUT_CHARS = 8_000
@@ -336,9 +337,160 @@ def wait(seconds: float) -> dict:
     return _ok(s, f"استنيت {s:g} ثانية.")
 
 
+APP_ALIASES = {
+    "chrome": ("google chrome", "chrome"),
+    "google": ("google chrome",),
+    "متصفح": ("google chrome", "microsoft edge", "firefox"),
+    "نت": ("google chrome",),
+    "calc": ("calculator",),
+    "الة حاسبة": ("calculator",),
+    "notepad": ("notepad",),
+    "مفكرة": ("notepad",),
+    "word": ("microsoft word",),
+    "excel": ("microsoft excel",),
+    "powerpoint": ("microsoft powerpoint",),
+    "vscode": ("visual studio code",),
+    "code": ("visual studio code",),
+    "explorer": ("file explorer",),
+    "ملفات": ("file explorer",),
+    "settings": ("settings",),
+    "اعدادات": ("settings",),
+    "كاميرا": ("camera",),
+    "حاسبة": ("calculator",),
+    "رسام": ("paint",),
+    "paint": ("paint",),
+}
+
+
+def _start_menu_dirs() -> list:
+    if not _is_windows():
+        return []
+    dirs = []
+    for env in ("ProgramData", "APPDATA"):
+        base = os.environ.get(env)
+        if base:
+            d = Path(base) / "Microsoft" / "Windows" / "Start Menu" / "Programs"
+            if d.exists():
+                dirs.append(d)
+    return dirs
+
+
+def _tokens(text: str) -> list:
+    return [t for t in re.split(r"[\s_\-.,()]+", (text or "").lower()) if t]
+
+
+def _score(query: str, name: str) -> int:
+    q = (query or "").strip().lower()
+    n = (name or "").strip().lower()
+    if not q or not n:
+        return 0
+    if q == n:
+        return 100
+    if n.startswith(q):
+        return 80
+    if q in n:
+        return 60
+    qt, nt = _tokens(q), _tokens(n)
+    hits = len(set(qt) & set(nt))
+    if hits:
+        return 40 + min(hits, 3) * 5
+    # كلمات قريبة (المستخدم بيكتب بالعربي أو بشكل مختصر)
+    for alias_key, aliases in APP_ALIASES.items():
+        if alias_key in q and any(a in n for a in aliases):
+            return 70
+    return 0
+
+
+def search_apps(query: str, dirs: list | None = None, limit: int = 10) -> dict:
+    """يدور على برنامج بالاسم في قائمة ابدأ ويرجع أقرب النتايج (بدون أي كليك)."""
+    query = str(query or "").strip()
+    if not query:
+        raise ToolError("اكتب كلمة تدور بيها على البرنامج.")
+    roots = [Path(d) for d in (dirs if dirs is not None else _start_menu_dirs())]
+    if not roots:
+        raise ToolError("مفيش قائمة ابدأ على النظام ده. جرب اسم البرنامج بالظبط مع open_app.")
+    found = {}
+    scanned = 0
+    for root in roots:
+        if not root.exists():
+            continue
+        for dirpath, _dirnames, filenames in os.walk(root):
+            for fn in filenames:
+                if not fn.lower().endswith((".lnk", ".url", ".exe")):
+                    continue
+                scanned += 1
+                if scanned > 6000:
+                    break
+                name = Path(fn).stem
+                score = _score(query, name)
+                if score and (name not in found or score > found[name][0]):
+                    found[name] = (score, str(Path(dirpath) / fn))
+            if scanned > 6000:
+                break
+    if not found:
+        raise ToolError(f"مفيش برنامج قريب من «{query}» في قائمة ابدأ.")
+    ranked = sorted(found.items(), key=lambda kv: -kv[1][0])[: int(limit)]
+    rows = [{"name": name, "score": score, "path": path} for name, (score, path) in ranked]
+    best = rows[0]["name"]
+    return _ok(rows, f"أقرب برنامج لـ«{query}»: {best} (وفي {len(rows)} نتيجة). افتحه بـopen_app بنفس الاسم.")
+
+
+def find_files(query: str, root: str | None = None, limit: int = 20, max_seconds: float = 6.0) -> dict:
+    """يدور على ملفات بالاسم في مجلدات المستخدم المعتادة ويرجع أقرب النتايج."""
+    query = str(query or "").strip()
+    if not query:
+        raise ToolError("اكتب كلمة تدور بيها على الملف.")
+    if root:
+        roots = [Path(os.path.expandvars(root)).expanduser()]
+    else:
+        home = Path.home()
+        candidates = [home / "Desktop", home / "Downloads", home / "Documents", home / "OneDrive", home]
+        roots = [c for c in candidates if c.exists()]
+    skip = {"appdata", "node_modules", ".git", "windows", "program files", "program files (x86)", "$recycle.bin"}
+    started = time.time()
+    found = {}
+    for base in roots:
+        for dirpath, dirnames, filenames in os.walk(base):
+            dirnames[:] = [d for d in dirnames if d.lower() not in skip and not d.startswith(".")]
+            depth = len(Path(dirpath).parts) - len(base.parts)
+            if depth > 4:
+                dirnames[:] = []
+            for fn in filenames:
+                score = _score(query, fn)
+                if score:
+                    path = str(Path(dirpath) / fn)
+                    if fn not in found or score > found[fn][0]:
+                        found[fn] = (score, path)
+            if time.time() - started > float(max_seconds):
+                break
+        if time.time() - started > float(max_seconds):
+            break
+    if not found:
+        raise ToolError(f"مفيش ملف اسمه قريب من «{query}» في المجلدات اللي دوّرت فيها.")
+    ranked = sorted(found.items(), key=lambda kv: -kv[1][0])[: int(limit)]
+    rows = [{"name": name, "score": score, "path": path} for name, (score, path) in ranked]
+    return _ok(rows, f"أقرب ملف لـ«{query}»: {rows[0]['name']} (وفي {len(rows)} نتيجة).")
+
+
+def needs_confirm(name: str) -> bool:
+    return name in DANGEROUS
+
+
+def requires_confirm(name: str, args: dict) -> bool:
+    """تأكيد إجباري للأدوات الخطيرة، وكمان أي كليك أعمى من غير إحداثيات."""
+    if name in DANGEROUS:
+        return True
+    if name == "click":
+        args = args or {}
+        return args.get("x") is None or args.get("y") is None
+    return False
+
+
 # ----------------------------- التسجيل -----------------------------
 
 IMPL = {
+    "search_apps": search_apps,
+    "find_files": find_files,
     "open_app": open_app,
     "open_url": open_url,
     "type_text": type_text,
@@ -378,6 +530,18 @@ N = {"type": "number"}
 B = {"type": "boolean"}
 
 SPECS: List[dict] = [
+    _spec(
+        "search_apps",
+        "يدور على برنامج بالاسم في قائمة ابدأ ويرجع أقرب الأسماء. استخدمه قبل open_app لما متأكدش من الاسم بالظبط.",
+        {"query": S, "limit": I},
+        ["query"],
+    ),
+    _spec(
+        "find_files",
+        "يدور على ملف بالاسم في سطح المكتب والتنزيلات والمستندات ومجلد المستخدم. بيرجع المسارات.",
+        {"query": S, "root": S, "limit": I},
+        ["query"],
+    ),
     _spec("open_app", "يفتح برنامج أو تطبيق على الجهاز بالاسم (مثال: notepad, chrome, calc).", {"name": S}, ["name"]),
     _spec("open_url", "يفتح لينك في المتصفح الافتراضي.", {"url": S}, ["url"]),
     _spec("type_text", "يكتب نص في المكان النشط (يدعم العربي).", {"text": S}, ["text"]),
@@ -415,8 +579,6 @@ SPECS: List[dict] = [
 ]
 
 
-def needs_confirm(name: str) -> bool:
-    return name in DANGEROUS
 
 
 def is_readonly(name: str) -> bool:
@@ -450,6 +612,7 @@ def describe_call(name: str, args: dict) -> str:
         "delete_file": "حذف ملف/فولدر نهائيًا",
         "run_shell": "تشغيل أمر في الـshell",
         "shutdown": "إغلاق/إعادة تشغيل الجهاز",
+        "click": "كليك أعمى من غير إحداثيات (مكان الماوس الحالي)",
     }
     label = labels.get(name, name)
     return f"{label}\n\nالأداة: {name}\nالمعطيات:\n{pretty}"
