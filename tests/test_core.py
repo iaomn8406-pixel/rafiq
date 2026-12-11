@@ -101,8 +101,9 @@ class FakeLLM:
     script: list = []
     calls: list = []
 
-    def __init__(self, cfg):
+    def __init__(self, cfg, diag=None):
         self.cfg = cfg
+        self.diag = diag
 
     def chat(self, messages, tools_spec=None):
         FakeLLM.calls.append(list(messages))
