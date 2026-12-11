@@ -9,6 +9,7 @@ from tkinter import messagebox, ttk
 
 from . import config, providers, voice as voice_mod
 from .agent import Agent
+from .diag import DiagLog
 from .llm import LLMClient, LLMError
 from .log import ActionLog
 
@@ -54,6 +55,7 @@ class RafiqApp:
         self.root = root
         self.cfg = config.load()
         self.log = ActionLog()
+        self.diag = DiagLog()
         self.voice = voice_mod.Voice(self.cfg)
         self.agent: Agent | None = None
         self.busy = False
@@ -222,6 +224,7 @@ class RafiqApp:
                 on_tool=lambda n, d, s: self.q.put(("tool", n, d, s)),
                 on_status=lambda t: self.q.put(("status", t)),
                 ask_confirm=self._ask_confirm,
+                diag=self.diag,
             )
         else:
             self.agent.cfg = self.cfg
@@ -286,6 +289,81 @@ class RafiqApp:
     # ----------------------------- الإعدادات -----------------------------
     def open_settings(self, first_run: bool = False) -> None:
         SettingsDialog(self, first_run=first_run)
+
+    def open_diag(self) -> None:
+        DiagDialog(self)
+
+
+class DiagDialog(tk.Toplevel):
+    """آخر 20 طلب للموديل: الحالة ونوع الخطأ وأول 200 حرف من الرد."""
+
+    def __init__(self, app: RafiqApp) -> None:
+        super().__init__(app.root)
+        self.app = app
+        self.title("سجل التشخيص")
+        self.configure(bg=BG)
+        self.geometry("760x460")
+        self.transient(app.root)
+
+        tk.Label(
+            self, text=shape("آخر 20 طلب للموديل"), font=FONT_TITLE, bg=BG, fg=FG, anchor="e"
+        ).pack(fill="x", padx=16, pady=(12, 4))
+        tk.Label(
+            self,
+            text=shape("الوقت · الموديل · كود الحالة · نوع الخطأ · أول 200 حرف من الرد"),
+            font=FONT_UI, bg=BG, fg=MUTED, anchor="e",
+        ).pack(fill="x", padx=16)
+
+        wrap = tk.Frame(self, bg=BG)
+        wrap.pack(fill="both", expand=True, padx=16, pady=8)
+        self.text = tk.Text(
+            wrap, wrap="word", bg=PANEL, fg=FG, font=("Consolas", 9), relief="flat", padx=10, pady=8
+        )
+        sb = ttk.Scrollbar(wrap, command=self.text.yview)
+        self.text.configure(yscrollcommand=sb.set)
+        sb.pack(side="left", fill="y")
+        self.text.pack(side="right", fill="both", expand=True)
+        self.text.tag_configure("err", foreground=ERR_C)
+        self.text.tag_configure("ok", foreground=OK_C)
+        self.refresh()
+
+        foot = tk.Frame(self, bg=BG)
+        foot.pack(side="bottom", fill="x", padx=16, pady=10)
+        app._button(foot, "تحديث", self.refresh, ACCENT, width=10).pack(side="right")
+        app._button(foot, "نسخ", self.copy, PANEL, width=10).pack(side="right", padx=8)
+        app._button(foot, "مسح", self.clear, PANEL, width=10).pack(side="right")
+        app._button(foot, "إغلاق", self.destroy, PANEL, width=10).pack(side="left")
+
+    def _lines(self) -> list:
+        rows = []
+        for e in self.app.diag.tail():
+            rows.append(
+                f"{e.get('time','')} | {e.get('model','')} | {e.get('status')} | {e.get('kind','')} | {e.get('snippet','')}"
+            )
+        return rows
+
+    def refresh(self) -> None:
+        rows = self._lines()
+        self.text.configure(state="normal")
+        self.text.delete("1.0", "end")
+        if not rows:
+            self.text.insert("end", "السجل فاضي. أول ما تبعت طلب هيظهر هنا.\n", "ok")
+        for e, line in zip(self.app.diag.tail(), rows):
+            self.text.insert("end", line + "\n", "ok" if str(e.get("kind")) == "ok" else "err")
+        self.text.configure(state="disabled")
+
+    def copy(self) -> None:
+        try:
+            self.clipboard_clear()
+            self.clipboard_append("\n".join(self._lines()))
+            self.app._set_status("اتنسخ سجل التشخيص.")
+        except Exception as exc:  # noqa: BLE001
+            messagebox.showwarning("رفيق", shape(f"مش قادر أنسخ: {exc}"), parent=self)
+
+    def clear(self) -> None:
+        self.app.diag.clear()
+        self.refresh()
+        self.app._set_status("سجل التشخيص اتمسح.")
 
 
 class SettingsDialog(tk.Toplevel):
@@ -420,6 +498,7 @@ class SettingsDialog(tk.Toplevel):
 
         foot = tk.Frame(self, bg=BG)
         foot.pack(side="bottom", fill="x", padx=16, pady=12)
+        self.app._button(foot, "سجل التشخيص", self.app.open_diag, PANEL, width=14).pack(side="left")
         self.app._button(foot, "حفظ", self.save, OK_C, width=12).pack(side="right")
         self.app._button(foot, "إلغاء", self.destroy, PANEL, width=12).pack(side="right", padx=8)
         self._init_provider()
