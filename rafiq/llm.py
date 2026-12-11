@@ -31,7 +31,7 @@ class LLMError(Exception):
 
 
 class LLMClient:
-    def __init__(self, cfg: dict) -> None:
+    def __init__(self, cfg: dict, diag=None) -> None:
         self.base_url = str(cfg.get("base_url", "")).rstrip("/")
         self.api_key = str(cfg.get("api_key", ""))
         self.model = str(cfg.get("model", ""))
@@ -39,6 +39,7 @@ class LLMClient:
         self.timeout = int(cfg.get("request_timeout", 120))
         self.max_retries = int(cfg.get("max_retries", 2))
         self.backoff = float(cfg.get("retry_backoff", 1.2))
+        self.diag = diag
 
     @property
     def endpoint(self) -> str:
@@ -53,13 +54,18 @@ class LLMClient:
         attempts = (self.max_retries if retries is None else retries) + 1
         last: LLMError | None = None
         for attempt in range(attempts):
+            started = time.time()
             try:
-                return self._once(messages, tools)
+                message = self._once(messages, tools)
             except LLMError as exc:
                 last = exc
+                self._record(exc.status, exc.kind, str(exc), attempt + 1, started)
                 if not exc.retryable or attempt == attempts - 1:
                     raise
                 time.sleep(self.backoff * (2**attempt))
+                continue
+            self._record(200, "ok", _snippet(message), attempt + 1, started)
+            return message
         raise last or LLMError("فشل الطلب للموديل.")
 
     def _once(self, messages: list, tools: list | None) -> dict:
@@ -172,6 +178,32 @@ class LLMClient:
             status=code,
             retryable=code in RETRYABLE_STATUS,
         )
+
+
+    def _record(self, status, kind: str, snippet: str, attempt: int, started: float) -> None:
+        if not self.diag:
+            return
+        try:
+            self.diag.add(
+                status=status,
+                kind=kind,
+                snippet=snippet,
+                model=self.model,
+                step=attempt,
+                note=f"{int((time.time() - started) * 1000)}ms",
+            )
+        except Exception:
+            pass
+
+
+def _snippet(message: dict) -> str:
+    """أول 200 حرف من رد الموديل، أو أسماء الأدوات اللي طلبها."""
+    text = (message.get("content") or "").strip()
+    if text:
+        return text[:200]
+    calls = message.get("tool_calls") or []
+    names = [(c.get("function") or {}).get("name", "?") for c in calls]
+    return "tool_calls: " + ", ".join(names)
 
 
 def _try_json(text: str):
