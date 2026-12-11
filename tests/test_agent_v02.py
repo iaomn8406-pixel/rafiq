@@ -186,10 +186,11 @@ class OrderingTests(Base):
         a.run("اكتب ملفين")
         self.assertEqual((d / "one.txt").read_text(encoding="utf-8"), "1")
         self.assertEqual((d / "two.txt").read_text(encoding="utf-8"), "2")
-        self.assertEqual(self.said[-1], "كتبت الملفين.")
+        self.assertTrue(self.said[-1].startswith("تم:"), self.said[-1])
         # ترتيب رسايل الأدوات لازم يطابق ترتيب النداءات
-        tool_msgs = [m for m in Scripted.seen[-1]["messages"] if m["role"] == "tool"]
+        tool_msgs = [m for m in a.messages if m["role"] == "tool"]
         self.assertEqual([m["tool_call_id"] for m in tool_msgs], ["c1", "c2", "c3"])
+        self.assertEqual(a.model_calls, 1)
 
     def test_progress_indicator_counts_steps(self):
         d = Path(self.tmp.name)
@@ -223,8 +224,9 @@ class OrderingTests(Base):
             ),
             (200, _reply("جبت المعلومات.")),
         ]
-        self.make().run("إيه حالة الجهاز والملفات")
-        tool_msgs = [m for m in Scripted.seen[-1]["messages"] if m["role"] == "tool"]
+        a = self.make()
+        a.run("إيه حالة الجهاز والملفات")
+        tool_msgs = [m for m in a.messages if m["role"] == "tool"]
         self.assertEqual([m["tool_call_id"] for m in tool_msgs], ["c1", "c2"])
         self.assertTrue(all(json.loads(m["content"])["ok"] for m in tool_msgs))
 
@@ -239,8 +241,9 @@ class NudgeTests(Base):
         a = self.make()
         a.run("اعمل تقرير عن الجهاز")
         self.assertIn("system_info", [e[0] for e in self.events])
-        self.assertEqual(self.said[-1], "خلصت.")
+        self.assertTrue(self.said[-1].startswith("تم:"), self.said[-1])
         self.assertIn("راجع طلبك", Scripted.seen[1]["messages"][-1]["content"])
+        self.assertEqual(a.model_calls, 2)
 
     def test_question_is_not_nudged(self):
         Scripted.script = [(200, _reply("النهاردة الجمعة."))]
