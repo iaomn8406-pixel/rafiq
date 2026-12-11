@@ -7,7 +7,7 @@ import tkinter as tk
 from datetime import datetime
 from tkinter import messagebox, ttk
 
-from . import config, voice as voice_mod
+from . import config, providers, voice as voice_mod
 from .agent import Agent
 from .llm import LLMClient, LLMError
 from .log import ActionLog
@@ -295,7 +295,7 @@ class SettingsDialog(tk.Toplevel):
         self.cfg = dict(app.cfg)
         self.title("إعدادات رفيق")
         self.configure(bg=BG)
-        self.geometry("620x640")
+        self.geometry("640x700")
         self.transient(app.root)
         self.grab_set()
 
@@ -306,12 +306,40 @@ class SettingsDialog(tk.Toplevel):
             font=FONT_TITLE, bg=BG, fg=FG, anchor="e",
         ).pack(fill="x", **pad)
 
-        # --- الموديل ---
+        # --- المزوّد والموديل ---
         box = tk.Frame(self, bg=PANEL)
         box.pack(fill="x", padx=16, pady=8)
-        self.base_url = self._field(box, "عنوان المزود (base_url)", self.cfg.get("base_url", ""))
+
+        prow = tk.Frame(box, bg=PANEL)
+        prow.pack(fill="x", padx=12, pady=5)
+        tk.Label(prow, text=shape("المزوّد"), bg=PANEL, fg=MUTED, font=FONT_UI, width=18, anchor="e").pack(side="right")
+        self.provider = ttk.Combobox(prow, state="readonly", width=32)
+        self.provider_ids = [p["id"] for p in providers.PROVIDERS]
+        self.provider["values"] = [p["label"] for p in providers.PROVIDERS]
+        self.provider.pack(side="right", padx=8)
+        self.provider.bind("<<ComboboxSelected>>", lambda _e: self._provider_changed(True))
+
+        urow = tk.Frame(box, bg=PANEL)
+        urow.pack(fill="x", padx=12, pady=5)
+        tk.Label(urow, text=shape("عنوان المزود"), bg=PANEL, fg=MUTED, font=FONT_UI, width=18, anchor="e").pack(side="right")
+        self.base_url = tk.Entry(urow, bg="#0b1220", fg=FG, relief="flat", insertbackground=FG, font=FONT_UI)
+        self.base_url.pack(side="right", fill="x", expand=True, padx=8, ipady=4)
+
         self.api_key = self._field(box, "مفتاح الـAPI", self.cfg.get("api_key", ""), secret=True)
-        self.model = self._field(box, "اسم الموديل", self.cfg.get("model", ""))
+
+        mrow = tk.Frame(box, bg=PANEL)
+        mrow.pack(fill="x", padx=12, pady=5)
+        tk.Label(mrow, text=shape("الموديل"), bg=PANEL, fg=MUTED, font=FONT_UI, width=18, anchor="e").pack(side="right")
+        self.model = ttk.Combobox(mrow, width=30)
+        self.model.pack(side="right", padx=8)
+        self.fetch_btn = self.app._button(mrow, "جيب الموديلات", self.fetch_models, ACCENT, width=14)
+        self.fetch_btn.pack(side="right", padx=4)
+
+        self.model_hint = tk.Label(
+            box, text="", bg=PANEL, fg=MUTED, font=FONT_UI, anchor="e", justify="right", wraplength=520
+        )
+        self.model_hint.pack(fill="x", padx=12)
+
         self.vision = tk.BooleanVar(value=bool(self.cfg.get("vision", True)))
         tk.Checkbutton(
             box, text=shape("الموديل بيشوف صور (سكرين شوت)"), variable=self.vision,
@@ -394,6 +422,7 @@ class SettingsDialog(tk.Toplevel):
         foot.pack(side="bottom", fill="x", padx=16, pady=12)
         self.app._button(foot, "حفظ", self.save, OK_C, width=12).pack(side="right")
         self.app._button(foot, "إلغاء", self.destroy, PANEL, width=12).pack(side="right", padx=8)
+        self._init_provider()
         self._engine_changed()
 
     def _field(self, parent, label, value, secret=False):
@@ -413,6 +442,76 @@ class SettingsDialog(tk.Toplevel):
         entry.pack(side="right", padx=4, ipady=3)
         return entry
 
+    def _init_provider(self) -> None:
+        pid = str(self.cfg.get("provider") or providers.guess_id(self.cfg.get("base_url", "")))
+        if pid not in self.provider_ids:
+            pid = providers.guess_id(self.cfg.get("base_url", ""))
+        self.provider.current(self.provider_ids.index(pid))
+        self._provider_changed(reset_model=False)
+
+    def _current_provider(self) -> str:
+        idx = self.provider.current()
+        if 0 <= idx < len(self.provider_ids):
+            return self.provider_ids[idx]
+        return "openai"
+
+    def _provider_changed(self, reset_model: bool = True) -> None:
+        pid = self._current_provider()
+        info = providers.by_id(pid)
+        try:
+            self.base_url.config(state="normal")
+        except Exception:
+            pass
+        if pid != "custom" and info["base_url"]:
+            self.base_url.delete(0, "end")
+            self.base_url.insert(0, info["base_url"])
+            try:
+                self.base_url.config(state="readonly")
+            except Exception:
+                pass
+        elif not self.base_url.get():
+            self.base_url.insert(0, self.cfg.get("base_url", ""))
+        models = providers.fallback_models(pid)
+        self.model["values"] = models
+        if not reset_model and self.cfg.get("model"):
+            self.model.set(self.cfg["model"])
+        elif models:
+            self.model.set(models[0])
+        else:
+            self.model.set(self.cfg.get("model", "") if not reset_model else "")
+        hint = (
+            "دي القايمة الاحتياطية. دوس «جيب الموديلات» تجيب المتاح على حسابك."
+            if models
+            else "أكتب اسم الموديل بنفسك، أو دوس «جيب الموديلات»."
+        )
+        self.model_hint.config(text=shape(hint), fg=MUTED)
+
+    def fetch_models(self) -> None:
+        cfg = self._collect()
+        self.fetch_btn.config(state="disabled")
+        self.model_hint.config(text=shape("بجيب الموديلات…"), fg=MUTED)
+
+        def work():
+            try:
+                models = providers.fetch_models(cfg["base_url"], cfg["api_key"])
+                self.after(0, lambda: self._models_done(models, ""))
+            except providers.ProviderError as exc:
+                self.after(0, lambda: self._models_done([], str(exc)))
+            except Exception as exc:  # noqa: BLE001
+                self.after(0, lambda: self._models_done([], f"خطأ غير متوقع: {exc}"))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _models_done(self, models: list, error: str) -> None:
+        self.fetch_btn.config(state="normal")
+        if models:
+            self.model["values"] = models
+            current = self.model.get()
+            self.model.set(current if current in models else models[0])
+            self.model_hint.config(text=shape(f"جبت {len(models)} موديل من المزوّد."), fg=OK_C)
+        else:
+            self.model_hint.config(text=shape(f"{error} — القايمة الاحتياطية شغالة."), fg=WARN_C)
+
     def _engine_changed(self) -> None:
         state = "readonly" if self.engine.get() == "windows" else "disabled"
         try:
@@ -422,9 +521,14 @@ class SettingsDialog(tk.Toplevel):
 
     def _collect(self) -> dict:
         cfg = dict(self.cfg)
-        cfg["base_url"] = self.base_url.get().strip() or config.DEFAULTS["base_url"]
+        cfg["provider"] = self._current_provider()
+        cfg["base_url"] = (
+            self.base_url.get().strip()
+            or providers.by_id(cfg["provider"])["base_url"]
+            or config.DEFAULTS["base_url"]
+        )
         cfg["api_key"] = self.api_key.get().strip()
-        cfg["model"] = self.model.get().strip()
+        cfg["model"] = (self.model.get() or "").strip()
         cfg["vision"] = bool(self.vision.get())
         cfg["voice_engine"] = self.engine.get()
         idx = self.voice_combo.current()
@@ -479,7 +583,7 @@ class SettingsDialog(tk.Toplevel):
             messagebox.showwarning("رفيق", shape("مفتاح الـAPI مطلوب."), parent=self)
             return
         if not cfg["model"]:
-            messagebox.showwarning("رفيق", shape("اسم الموديل مطلوب."), parent=self)
+            messagebox.showwarning("رفيق", shape("اختار موديل من القايمة أو دوس «جيب الموديلات»."), parent=self)
             return
         config.save(cfg)
         self.app.cfg.clear()
