@@ -94,6 +94,7 @@ class Base(unittest.TestCase):
             "vision": False,
             "max_retries": 0,
             "retry_backoff": 0,
+            "stream": False,
         }
         cfg.update(extra)
         return cfg
