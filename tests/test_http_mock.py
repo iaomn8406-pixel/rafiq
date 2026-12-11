@@ -118,18 +118,16 @@ class HttpRoundTrip(unittest.TestCase):
         )
         a.run("اكتب ملف فيه رفيق شغال")
 
-        self.assertEqual(said[-1], "كتبت الملف يا محمد.")
+        self.assertTrue(said[-1].startswith("تم:"), said[-1])
+        self.assertIn("out.txt", said[-1])
         self.assertEqual(Path(self.target).read_text(encoding="utf-8"), "رفيق شغال")
-        self.assertEqual(len(MockProvider.requests), 2)
+        self.assertEqual(len(MockProvider.requests), 1)  # لفة واحدة: خطة + تنفيذ
         first = MockProvider.requests[0]
         self.assertEqual(first["path"], "/v1/chat/completions")
         self.assertEqual(first["auth"], "Bearer sk-mock-123")
         self.assertEqual(first["body"]["model"], "mock-model")
         self.assertTrue(first["body"]["tools"])
-        # النداء التاني لازم يبعت نتيجة الأداة كرسالة tool
-        second = MockProvider.requests[1]["body"]["messages"]
-        self.assertEqual(second[-1]["role"], "tool")
-        self.assertTrue(json.loads(second[-1]["content"])["ok"])
+        self.assertEqual(first["body"]["max_tokens"], 512)
         self.assertIn(("write_file", "ok"), events)
 
     def test_401_becomes_arabic_error(self):
