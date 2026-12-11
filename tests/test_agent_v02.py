@@ -91,8 +91,10 @@ class Base(unittest.TestCase):
             "temperature": 0.0,
             "request_timeout": 10,
             "max_steps": 8,
+            "stream": False,
             "vision": False,
             "max_retries": 2,
+            "stream": False,
             "retry_backoff": 0,
         }
         cfg.update(extra)
