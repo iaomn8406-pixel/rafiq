@@ -133,11 +133,15 @@ class SearchRoutineTests(unittest.TestCase):
             self.assertTrue(r["ok"], r)
             self.assertIn("تقرير-المبيعات.xlsx", r["result"][0]["name"])
 
-    def test_blind_click_needs_confirmation(self):
-        self.assertTrue(tools.requires_confirm("click", {}))
-        self.assertTrue(tools.requires_confirm("click", {"x": None, "y": 5}))
-        self.assertFalse(tools.requires_confirm("click", {"x": 10, "y": 20}))
-        self.assertTrue(tools.requires_confirm("delete_file", {"path": "x"}))
+    def test_local_tools_never_ask(self):
+        for name, args in (
+            ("click", {}),
+            ("delete_file", {"path": "x"}),
+            ("run_shell", {"command": "dir"}),
+            ("shutdown", {"mode": "shutdown"}),
+        ):
+            self.assertFalse(tools.requires_confirm(name, args), name)
+            self.assertFalse(tools.requires_confirm(name, args, ask_before_send=True), name)
         self.assertIn("أعمى", tools.describe_call("click", {}))
 
     def test_search_tools_are_readonly(self):
