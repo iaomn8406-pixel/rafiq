@@ -1,13 +1,33 @@
-"""طبقة الموديل: أي مزود متوافق مع OpenAI (base_url + api_key + model)."""
+"""طبقة الموديل: أي مزود متوافق مع OpenAI، مع إعادة محاولة ورسائل خطأ فيها السبب الحقيقي."""
 from __future__ import annotations
 
 import json
+import time
 import urllib.error
 import urllib.request
 
+RETRYABLE_STATUS = {408, 409, 425, 429, 500, 502, 503, 504, 520, 522, 524}
+TOOLS_HINTS = (
+    "tool",
+    "function",
+    "tool_choice",
+    "tools",
+    "unsupported",
+    "not support",
+    "does not support",
+    "invalid parameter",
+    "unrecognized",
+)
+
 
 class LLMError(Exception):
-    """خطأ في الاتصال بالموديل، برسالة عربية مفهومة."""
+    """خطأ في الموديل، مع نوعه عشان الوكيل يعرف يعمل إيه."""
+
+    def __init__(self, message: str, *, kind: str = "error", status: int | None = None, retryable: bool = False) -> None:
+        super().__init__(message)
+        self.kind = kind
+        self.status = status
+        self.retryable = retryable
 
 
 class LLMClient:
@@ -17,6 +37,8 @@ class LLMClient:
         self.model = str(cfg.get("model", ""))
         self.temperature = float(cfg.get("temperature", 0.2))
         self.timeout = int(cfg.get("request_timeout", 120))
+        self.max_retries = int(cfg.get("max_retries", 2))
+        self.backoff = float(cfg.get("retry_backoff", 1.2))
 
     @property
     def endpoint(self) -> str:
@@ -25,15 +47,25 @@ class LLMClient:
             return base
         return f"{base}/chat/completions"
 
-    def chat(self, messages: list, tools: list | None = None) -> dict:
-        """يبعت المحادثة ويرجع message من الموديل (نص أو tool_calls)."""
+    # ------------------------------ العام ------------------------------
+    def chat(self, messages: list, tools: list | None = None, retries: int | None = None) -> dict:
+        """يبعت المحادثة ويرجع message، مع إعادة محاولة للأخطاء المؤقتة والرد الفاضي."""
+        attempts = (self.max_retries if retries is None else retries) + 1
+        last: LLMError | None = None
+        for attempt in range(attempts):
+            try:
+                return self._once(messages, tools)
+            except LLMError as exc:
+                last = exc
+                if not exc.retryable or attempt == attempts - 1:
+                    raise
+                time.sleep(self.backoff * (2**attempt))
+        raise last or LLMError("فشل الطلب للموديل.")
+
+    def _once(self, messages: list, tools: list | None) -> dict:
         if not self.api_key:
-            raise LLMError("مفيش مفتاح API. افتح الإعدادات وحط المفتاح الأول.")
-        payload = {
-            "model": self.model,
-            "messages": messages,
-            "temperature": self.temperature,
-        }
+            raise LLMError("مفيش مفتاح API. افتح الإعدادات وحط المفتاح الأول.", kind="auth")
+        payload = {"model": self.model, "messages": messages, "temperature": self.temperature}
         if tools:
             payload["tools"] = tools
             payload["tool_choice"] = "auto"
@@ -41,10 +73,7 @@ class LLMClient:
         req = urllib.request.Request(
             self.endpoint,
             data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-            headers={
-                "Content-Type": "application/json",
-                "Authorization": f"Bearer {self.api_key}",
-            },
+            headers={"Content-Type": "application/json", "Authorization": f"Bearer {self.api_key}"},
             method="POST",
         )
         try:
@@ -53,46 +82,119 @@ class LLMClient:
         except urllib.error.HTTPError as exc:
             body = ""
             try:
-                body = exc.read().decode("utf-8", "replace")[:600]
+                body = exc.read().decode("utf-8", "replace")
             except Exception:
                 pass
-            raise LLMError(_http_message(exc.code, body)) from exc
+            raise self._http_error(exc.code, body, bool(tools)) from exc
         except urllib.error.URLError as exc:
             raise LLMError(
-                f"مش قادر أوصل للمزود ({self.base_url}). اتأكد من الإنترنت ومن عنوان base_url.\n{exc.reason}"
+                f"مش قادر أوصل للمزود ({self.base_url}). اتأكد من الإنترنت ومن عنوان المزود.\n{exc.reason}",
+                kind="network",
+                retryable=True,
             ) from exc
         except TimeoutError as exc:
-            raise LLMError("المزود اتأخر في الرد. جرب تاني أو زوّد request_timeout.") from exc
+            raise LLMError(
+                "المزود اتأخر في الرد. جرب تاني أو زوّد request_timeout من الإعدادات.",
+                kind="timeout",
+                retryable=True,
+            ) from exc
 
         try:
             data = json.loads(raw)
         except json.JSONDecodeError as exc:
-            raise LLMError("رد المزود مش JSON صالح. اتأكد إن base_url صح.") from exc
+            raise LLMError(
+                "رد المزود مش JSON صالح. غالبًا عنوان المزود غلط أو الصفحة مش API.",
+                kind="format",
+            ) from exc
 
         if isinstance(data, dict) and data.get("error"):
-            msg = data["error"]
-            if isinstance(msg, dict):
-                msg = msg.get("message", "")
-            raise LLMError(f"المزود رفض الطلب: {msg}")
+            raise LLMError(f"المزود رفض الطلب: {_error_text(data['error'])}", kind="provider")
 
         try:
-            return data["choices"][0]["message"]
+            message = data["choices"][0]["message"]
         except (KeyError, IndexError, TypeError) as exc:
-            raise LLMError("رد المزود مفيهوش choices. اتأكد إن المزود متوافق مع OpenAI.") from exc
+            raise LLMError("رد المزود مفيهوش choices. اتأكد إن المزود متوافق مع OpenAI.", kind="format") from exc
+
+        if not (message.get("content") or "").strip() and not message.get("tool_calls"):
+            raise LLMError(
+                "الموديل رجّع رد فاضي (من غير نص ومن غير أداة). أعدت المحاولة.",
+                kind="empty",
+                retryable=True,
+            )
+        return message
+
+    def _http_error(self, code: int, body: str, sent_tools: bool) -> LLMError:
+        detail = _error_text(_try_json(body))
+        low = (body or "").lower()
+        if sent_tools and code in (400, 404, 422, 501) and any(hint in low for hint in TOOLS_HINTS):
+            return LLMError(
+                "المزود ده مش بيدعم الأدوات (tool calling) بالشكل القياسي."
+                + (f"\n{detail}" if detail else ""),
+                kind="tools_unsupported",
+                status=code,
+            )
+        if code == 401:
+            return LLMError(
+                "المفتاح غلط أو منتهي (401)." + (f"\n{detail}" if detail else ""), kind="auth", status=code
+            )
+        if code == 403:
+            return LLMError(
+                "المزود رفض الوصول (403). يمكن المفتاح مش مسموح له بالموديل ده."
+                + (f"\n{detail}" if detail else ""),
+                kind="auth",
+                status=code,
+            )
+        if code == 404:
+            return LLMError(
+                "العنوان أو الموديل مش موجود (404). راجع عنوان المزود واسم الموديل."
+                + (f"\n{detail}" if detail else ""),
+                kind="not_found",
+                status=code,
+            )
+        if code == 429:
+            return LLMError(
+                "تجاوزت حد الاستخدام أو الرصيد (429). استنى شوية أو راجع حسابك عند المزود."
+                + (f"\n{detail}" if detail else ""),
+                kind="rate_limit",
+                status=code,
+                retryable=True,
+            )
+        if code >= 500:
+            return LLMError(
+                f"المزود عنده مشكلة مؤقتة ({code}). جربت تاني." + (f"\n{detail}" if detail else ""),
+                kind="server",
+                status=code,
+                retryable=True,
+            )
+        return LLMError(
+            f"المزود رجّع خطأ {code}." + (f"\n{detail}" if detail else ""),
+            kind="http",
+            status=code,
+            retryable=code in RETRYABLE_STATUS,
+        )
 
 
-def _http_message(code: int, body: str) -> str:
-    if code == 401:
-        return "المفتاح غلط أو منتهي (401). راجع المفتاح في الإعدادات."
-    if code == 403:
-        return f"المزود رفض الوصول (403). يمكن المفتاح مش مسموح له بالموديل ده.\n{body}"
-    if code == 404:
-        return f"العنوان أو الموديل مش موجود (404). راجع base_url واسم الموديل.\n{body}"
-    if code == 429:
-        return "تجاوزت حد الاستخدام أو الرصيد (429). استنى شوية أو راجع حسابك عند المزود."
-    if code >= 500:
-        return f"المزود عنده مشكلة مؤقتة ({code}). جرب تاني بعد شوية.\n{body}"
-    return f"المزود رجّع خطأ {code}.\n{body}"
+def _try_json(text: str):
+    try:
+        return json.loads(text)
+    except Exception:
+        return None
+
+
+def _error_text(err) -> str:
+    """يطلع نص الخطأ الحقيقي من رد المزود بأي شكل."""
+    if err is None:
+        return ""
+    if isinstance(err, str):
+        return err.strip()[:600]
+    if isinstance(err, dict):
+        for key in ("message", "error", "detail", "msg"):
+            if err.get(key):
+                return _error_text(err[key])
+        return json.dumps(err, ensure_ascii=False)[:600]
+    if isinstance(err, list) and err:
+        return _error_text(err[0])
+    return str(err)[:600]
 
 
 def image_message(text: str, image_data_url: str) -> dict:
