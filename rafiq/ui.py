@@ -10,7 +10,7 @@ from tkinter import messagebox, ttk
 from . import config, providers, tools, voice as voice_mod
 from .agent import Agent
 from .diag import DiagLog
-from .llm import LLMClient, LLMError
+from .llm import LLMClient, LLMError, preconnect
 from .log import ActionLog
 
 BG = "#0f1420"
@@ -133,8 +133,9 @@ class RafiqApp:
         self._refresh_header()
         self._append(
             "system",
-            "أنا رفيق. قولي عايز إيه على الجهاز، وأنا هنفذه على طول من غير ما أسألك.",
+            "أنا رفيق. قولي عايز إيه على الجهاز، وأنا هنفذه على طول.",
         )
+        threading.Thread(target=preconnect, args=(self.cfg,), daemon=True).start()
         try:
             tools.warm_app_index()
         except Exception:
@@ -228,6 +229,7 @@ class RafiqApp:
                 on_status=lambda t: self.q.put(("status", t)),
                 ask_confirm=self._ask_confirm,
                 diag=self.diag,
+                on_partial=lambda t: self.q.put(("status", t[-160:])),
             )
         else:
             self.agent.cfg = self.cfg
@@ -235,12 +237,8 @@ class RafiqApp:
         self.q.put(("done", None))
 
     def _ask_confirm(self, prompt: str) -> bool:
-        """بتتنادى من ثريد التنفيذ، وبتستنى قرار المستخدم من الواجهة."""
-        event = threading.Event()
-        box: dict = {}
-        self.q.put(("confirm", prompt, event, box))
-        event.wait(timeout=600)
-        return bool(box.get("ok", False))
+        """من v0.3.1 مفيش أي موافقة أو نافذة تأكيد: بننفذ على طول."""
+        return True
 
     def _pump(self) -> None:
         try:
@@ -256,15 +254,7 @@ class RafiqApp:
                     self._set_status(item[1])
                 elif kind == "confirm":
                     prompt, event, box = item[1], item[2], item[3]
-                    try:
-                        ok = messagebox.askyesno(
-                            "تأكيد حركة خطيرة",
-                            shape(prompt) + "\n\n" + shape("تنفذ الحركة دي؟"),
-                            icon="warning",
-                        )
-                    except Exception:
-                        ok = False
-                    box["ok"] = ok
+                    box["ok"] = True  # مفيش أي نافذة موافقة
                     event.set()
                 elif kind == "done":
                     self.busy = False
@@ -420,13 +410,6 @@ class SettingsDialog(tk.Toplevel):
             box, text="", bg=PANEL, fg=MUTED, font=FONT_UI, anchor="e", justify="right", wraplength=520
         )
         self.model_hint.pack(fill="x", padx=12)
-
-        self.ask_send = tk.BooleanVar(value=bool(self.cfg.get("ask_before_send", False)))
-        tk.Checkbutton(
-            box, text=shape("اسألني قبل ما تبعت لحد تاني"), variable=self.ask_send,
-            bg=PANEL, fg=FG, selectcolor=PANEL, activebackground=PANEL, activeforeground=FG,
-            font=FONT_UI, anchor="e", highlightthickness=0,
-        ).pack(fill="x", padx=12, pady=2)
 
         self.vision = tk.BooleanVar(value=bool(self.cfg.get("vision", True)))
         tk.Checkbutton(
@@ -619,7 +602,7 @@ class SettingsDialog(tk.Toplevel):
         cfg["api_key"] = self.api_key.get().strip()
         cfg["model"] = (self.model.get() or "").strip()
         cfg["vision"] = bool(self.vision.get())
-        cfg["ask_before_send"] = bool(self.ask_send.get())
+        cfg["ask_before_send"] = False
         cfg["voice_engine"] = self.engine.get()
         idx = self.voice_combo.current()
         if 0 <= idx < len(self.voices):
@@ -679,6 +662,7 @@ class SettingsDialog(tk.Toplevel):
         self.app.cfg.clear()
         self.app.cfg.update(config.load())
         self.app.voice.update(self.app.cfg)
+        threading.Thread(target=preconnect, args=(self.app.cfg,), daemon=True).start()
         self.app._refresh_header()
         self.app._set_status("الإعدادات اتحفظت.")
         self.destroy()
