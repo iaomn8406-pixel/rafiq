@@ -17,6 +17,9 @@ from . import config
 # الأدوات اللي لازم تأكيد صريح قبل التنفيذ
 DANGEROUS = {"delete_file", "run_shell", "shutdown"}
 
+# أدوات قراءة بس: ينفع تتنفذ مع بعض في نفس الدورة من غير ترتيب
+READONLY = {"system_info", "read_file", "list_files", "clipboard_get"}
+
 MAX_FILE_CHARS = 200_000
 MAX_OUTPUT_CHARS = 8_000
 
@@ -414,6 +417,10 @@ SPECS: List[dict] = [
 
 def needs_confirm(name: str) -> bool:
     return name in DANGEROUS
+
+
+def is_readonly(name: str) -> bool:
+    return name in READONLY
 
 
 def execute(name: str, args: dict) -> dict:
