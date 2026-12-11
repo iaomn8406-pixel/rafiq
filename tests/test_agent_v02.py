@@ -144,9 +144,15 @@ class ToolsFallbackTests(Base):
             (
                 200,
                 _reply(
-                    'هكتب الملف دلوقتي.\n```json\n'
-                    '{"tool": "write_file", "args": {"path": "%s", "content": "من المسار البديل"}}\n```'
-                    % (Path(self.tmp.name) / "fallback.txt")
+                    "هكتب الملف دلوقتي.\n```json\n"
+                    + json.dumps(
+                        {
+                            "tool": "write_file",
+                            "args": {"path": str(Path(self.tmp.name) / "fallback.txt"), "content": "من المسار البديل"},
+                        },
+                        ensure_ascii=False,
+                    )
+                    + "\n```"
                 ),
             ),
             (200, _reply("الملف اتكتب.")),
@@ -261,6 +267,23 @@ class HelperTests(unittest.TestCase):
 
     def test_extract_action_ignores_unknown_tool(self):
         self.assertIsNone(agent_mod.extract_action('{"tool": "hack_the_planet", "args": {}}'))
+
+    def test_lenient_json_fixes_unescaped_windows_path(self):
+        bs = chr(92)  # مسار ويندوز زي ما الموديل بيكتبه: C:\Users\me\Downloads\note.txt
+        raw = '{"tool": "read_file", "args": {"path": "C:' + bs + 'Users' + bs + 'me' + bs + 'Downloads' + bs + 'note.txt"}}'
+        expected = "C:" + bs + "Users" + bs + "me" + bs + "Downloads" + bs + "note.txt"
+        action = agent_mod.extract_action(raw)
+        self.assertIsNotNone(action, "المسار غير المهرب لازم يتصلح")
+        self.assertEqual(action[0], "read_file")
+        self.assertEqual(action[1]["path"], expected)
+
+    def test_parse_call_fixes_unescaped_paths_too(self):
+        bs = chr(92)
+        name, args = agent_mod.parse_call(
+            {"function": {"name": "read_file", "arguments": '{"path": "C:' + bs + 'Users' + bs + 'me' + bs + 'a.txt"}'}}
+        )
+        self.assertEqual(name, "read_file")
+        self.assertEqual(args, {"path": "C:" + bs + "Users" + bs + "me" + bs + "a.txt"})
 
     def test_parse_call_handles_bad_json(self):
         name, args = agent_mod.parse_call({"function": {"name": "read_file", "arguments": "{oops"}})
