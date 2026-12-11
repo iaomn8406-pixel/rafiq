@@ -8,6 +8,8 @@ from datetime import datetime
 from tkinter import messagebox, ttk
 
 from . import config, providers, tools, voice as voice_mod
+from .arabic import shape
+from .clipboard import attach_paste, paste_into, sanitize_value
 from .agent import Agent
 from .diag import DiagLog
 from .llm import LLMClient, LLMError, preconnect
@@ -25,22 +27,6 @@ WARN_C = "#f59e0b"
 FONT_UI = ("Segoe UI", 10)
 FONT_CHAT = ("Segoe UI", 11)
 FONT_TITLE = ("Segoe UI", 16, "bold")
-
-
-def shape(text: str) -> str:
-    """تشكيل الحروف العربية + ترتيب الاتجاه عشان tkinter يعرضها صح."""
-    try:
-        import arabic_reshaper
-        from bidi.algorithm import get_display
-    except Exception:
-        return text
-    out = []
-    for line in str(text).split("\n"):
-        try:
-            out.append(get_display(arabic_reshaper.reshape(line)))
-        except Exception:
-            out.append(line)
-    return "\n".join(out)
 
 
 _PROBLEM_WORDS = ("مفيش", "مش ", "تعذر", "خطأ", "وقع", "مقدرتش", "متاح")
@@ -127,6 +113,8 @@ class RafiqApp:
         self.btn_send.pack(side="left", padx=(8, 0))
         self.entry = tk.Entry(inp, font=("Segoe UI", 12), bg=PANEL, fg=FG, relief="flat", insertbackground=FG)
         self.entry.pack(side="right", fill="x", expand=True, ipady=7)
+        self.entry.config(justify="right")
+        attach_paste(self.entry)
         self.entry.bind("<Return>", lambda _e: self.send())
         self.entry.focus_set()
 
@@ -395,6 +383,7 @@ class SettingsDialog(tk.Toplevel):
         tk.Label(urow, text=shape("عنوان المزود"), bg=PANEL, fg=MUTED, font=FONT_UI, width=18, anchor="e").pack(side="right")
         self.base_url = tk.Entry(urow, bg="#0b1220", fg=FG, relief="flat", insertbackground=FG, font=FONT_UI)
         self.base_url.pack(side="right", fill="x", expand=True, padx=8, ipady=4)
+        attach_paste(self.base_url)
 
         self.api_key = self._field(box, "مفتاح الـAPI", self.cfg.get("api_key", ""), secret=True)
 
@@ -403,6 +392,7 @@ class SettingsDialog(tk.Toplevel):
         tk.Label(mrow, text=shape("الموديل"), bg=PANEL, fg=MUTED, font=FONT_UI, width=18, anchor="e").pack(side="right")
         self.model = ttk.Combobox(mrow, width=30)
         self.model.pack(side="right", padx=8)
+        attach_paste(self.model)
         self.fetch_btn = self.app._button(mrow, "جيب الموديلات", self.fetch_models, ACCENT, width=14)
         self.fetch_btn.pack(side="right", padx=4)
 
@@ -506,6 +496,29 @@ class SettingsDialog(tk.Toplevel):
             entry.config(show="•")
         entry.insert(0, value)
         entry.pack(side="right", fill="x", expand=True, padx=8, ipady=4)
+        attach_paste(entry)
+        if secret:
+            hidden = {"on": True}
+
+            def toggle(_e=None):
+                hidden["on"] = not hidden["on"]
+                entry.config(show="•" if hidden["on"] else "")
+                show_btn.config(text=shape("اظهار" if hidden["on"] else "اخفاء"))
+                return "break"
+
+            show_btn = tk.Button(
+                row, text=shape("اظهار"), command=toggle, bg=PANEL, fg=FG, relief="flat",
+                activebackground=PANEL, activeforeground=ACCENT, font=FONT_UI, cursor="hand2",
+                highlightthickness=0, bd=0, padx=8,
+            )
+            show_btn.pack(side="left", padx=(2, 0))
+            entry.bind("<Control-h>", toggle)
+        paste_btn = tk.Button(
+            row, text=shape("لصق"), command=lambda: paste_into(entry), bg=PANEL, fg=FG, relief="flat",
+            activebackground=PANEL, activeforeground=ACCENT, font=FONT_UI, cursor="hand2",
+            highlightthickness=0, bd=0, padx=8,
+        )
+        paste_btn.pack(side="left", padx=(2, 0))
         return entry
 
     def _inline_field(self, parent, value, width):
@@ -595,12 +608,12 @@ class SettingsDialog(tk.Toplevel):
         cfg = dict(self.cfg)
         cfg["provider"] = self._current_provider()
         cfg["base_url"] = (
-            self.base_url.get().strip()
+            sanitize_value(self.base_url.get())
             or providers.by_id(cfg["provider"])["base_url"]
             or config.DEFAULTS["base_url"]
         )
-        cfg["api_key"] = self.api_key.get().strip()
-        cfg["model"] = (self.model.get() or "").strip()
+        cfg["api_key"] = sanitize_value(self.api_key.get())
+        cfg["model"] = sanitize_value(self.model.get() or "")
         cfg["vision"] = bool(self.vision.get())
         cfg["ask_before_send"] = False
         cfg["voice_engine"] = self.engine.get()
