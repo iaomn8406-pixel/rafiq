@@ -1013,10 +1013,16 @@ def text_probe(png_path: str, report_path: str) -> int:
         lines.append("probe_shot: ok")
     except Exception as exc:  # noqa: BLE001
         lines.append(f"probe_shot_failed: {type(exc).__name__}: {exc}")
-    root.destroy()
+    try:
+        root.destroy()
+    except Exception:
+        pass
     with open(report_path, "w", encoding="utf-8") as handle:
         handle.write("\n".join(lines) + "\n")
-    return 0
+    print("\n".join(lines))
+    import os as _os
+
+    _os._exit(0)
 
 def launch() -> int:
     root = tk.Tk()

@@ -62,10 +62,15 @@ def _patch_widget(cls) -> None:
     original_init = cls.__init__
 
     def __init__(self, master=None, cnf=None, **kw):  # noqa: N807
+        pending = []
         for key in _TEXT_ATTRS:
             if isinstance(kw.get(key), str):
-                kw[key] = convert(self, "init", kw[key])
+                shown = display(kw[key])
+                pending.append((kw[key], shown))
+                kw[key] = shown
         original_init(self, master, cnf or {}, **kw)
+        for original, shown in pending:
+            _note(self, "init", original, shown)
 
     def configure(self, cnf=None, **kw):  # noqa: N807
         for key in _TEXT_ATTRS:
