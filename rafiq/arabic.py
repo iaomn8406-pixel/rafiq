@@ -150,14 +150,36 @@ def widget_reorders() -> bool:
     return _WIDGET_REORDERS
 
 
-def display(text: str) -> str:
-    """النص اللي بيتحط في الـwidget: تشكيل (وصل الحروف) بس، من غير أي ترتيب.
+MIRROR = {
+    "(": ")", ")": "(",
+    "[": "]", "]": "[",
+    "{": "}", "}": "{",
+    "<": ">", ">": "<",
+    "\u00ab": "\u00bb", "\u00bb": "\u00ab",   # « »
+}
 
-    ويندوز بيرتب العربي بنفسه وقت الرسم (GDI bidi)، وأي ترتيب إضافي من عندنا
-    بيتطبق مرتين فبيقلب السطور اللي فيها أقواس أو نقط أو أرقام. عشان كده
-    بندي الـwidget النص بترتيب المنطقي + حروف موصولة، وهو بيرتبه على الشاشة.
+
+def mirror(text: str) -> str:
+    """يعكس الأقواس والعلامات في السطر العربي — زي ما محرك bidi بيعمل."""
+    return "".join(MIRROR.get(ch, ch) for ch in text)
+
+
+_SHAPED = __import__("re").compile(r"[\ufe70-\ufeff]")
+
+
+def display(text: str) -> str:
+    """النص اللي بيتحط في الـwidget: تشكيل + ترتيب بصري + عكس الأقواس.
+
+    Tk على ويندوز بيرسم الحروف بالترتيب اللي بيدخله من الشمال لليمين من غير
+    أي ترتيب عربي، فإحنا اللي بنعمل التشكيل والترتيب، وبعدهم بنعكس الأقواس
+    والعلامات عشان تطلع في الناحية الصح زي أي محرك bidi.
     """
-    return reshape(str(text))
+    raw = str(text)
+    if _SHAPED.search(raw):
+        return raw  # متشكّل ومرتب قبل كده — متنلمسوش تاني (idempotent)
+    shaped = reshape(raw)
+    ordered = visual(shaped)
+    return mirror(ordered) if base_is_rtl(raw) else ordered
 
 
 def shape(text: str) -> str:

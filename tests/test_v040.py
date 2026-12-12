@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from rafiq import agent as agent_mod, capabilities, config, tools, verify  # noqa: E402
 from rafiq import arabic as arabic_mod  # noqa: E402
-from rafiq.arabic import base_is_rtl, reshape, shape, visual  # noqa: E402
+from rafiq.arabic import base_is_rtl, mirror, reshape, shape, visual  # noqa: E402
 from rafiq.log import ActionLog  # noqa: E402
 from rafiq.repeat import RepeatGuard  # noqa: E402
 from rafiq.request import OPEN, PLAY, READ, SEARCH, TYPE, URL, looks_like_question, parse  # noqa: E402
@@ -106,22 +106,14 @@ class DisplayMatchesOriginalTests(unittest.TestCase):
     def tearDown(self):
         arabic_mod.set_widget_reorders(False)
 
-    def test_display_is_joined_letters_in_logical_order(self):
+    def test_display_reads_back_as_the_original(self):
+        """قراءة السطر المعروض من اليمين للشمال لازم ترجع النص الأصلي بالحرف."""
         for text in self.SAMPLES:
             with self.subTest(text=text):
-                self.assertEqual(shape(text), reshape(text), "إحنا بنشكّل بس؛ الترتيب لويندوز")
-
-    def test_letters_of_displayed_text_match_the_original(self):
-        """الحروف نفسها بنفس الترتيب المنطقي — مش بس النص موجود."""
-        for text in self.SAMPLES:
-            with self.subTest(text=text):
-                import unicodedata
-
-                def letters(value):
-                    return [c for c in unicodedata.normalize("NFKC", value)
-                            if "\u0600" <= c <= "\u06ff" or c.isalpha()]
-
-                self.assertEqual(letters(shape(text)), letters(text))
+                shown = shape(text)
+                back = mirror("".join(reversed(shown)))
+                # المسافات حوالين الرموز بتتحرك مع ترتيب bidi، فبنقارن الحروف
+                self.assertEqual(back.replace(" ", ""), reshape(text).replace(" ", ""))
 
     def test_display_is_idempotent(self):
         for text in self.SAMPLES:
@@ -137,8 +129,11 @@ class DisplayMatchesOriginalTests(unittest.TestCase):
         for text in (cap_line, scenario, status):
             with self.subTest(text=text):
                 shown = shape(text)
-                self.assertEqual(shown, reshape(text))
-                self.assertNotIn("\ufe70", shown, "مفيش أي ترتيب بصري زيادة")
+                # النص اللي بيتعرض، لو اتقري من اليمين للشمال (مع عكس العلامات)، لازم يرجع الأصل
+                self.assertEqual(
+                    mirror("".join(reversed(shown))).replace(" ", ""),
+                    reshape(text).replace(" ", ""),
+                )
 
 
 class RepeatGuardTests(unittest.TestCase):
