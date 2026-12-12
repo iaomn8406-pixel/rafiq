@@ -730,11 +730,37 @@ class CapabilitiesDialog(tk.Toplevel):
         self.summary = tk.Label(top, text="", font=FONT_UI, bg=BG, fg=FG, anchor="e", justify="right")
         self.summary.pack(side="right", padx=10, fill="x", expand=True)
 
+        # الأزرار والسيناريوهات بتتحجز من تحت الأول، والقايمة بتاخد اللي فاضل
+        foot = tk.Frame(self, bg=BG)
+        foot.pack(side="bottom", fill="x", padx=16, pady=8)
+        app._button(foot, "انسخ اللوج", self.copy_log, OK_C, width=14).pack(side="right")
+        app._button(foot, "تحديث", self.refresh, PANEL, width=10).pack(side="right", padx=8)
+        app._button(foot, "إغلاق", self.destroy, PANEL, width=10).pack(side="left")
+        self.note = tk.Label(self, text="", font=FONT_UI, bg=BG, fg=MUTED, anchor="e")
+        self.note.pack(side="bottom", fill="x", padx=16)
+
+        scen = tk.Frame(self, bg=BG)
+        scen.pack(side="bottom", fill="x", padx=16, pady=(4, 0))
+        tk.Label(scen, text=shape("سيناريوهات جاهزة"), font=("Segoe UI", 11, "bold"), bg=BG, fg=FG, anchor="e").pack(
+            fill="x"
+        )
+        grid = tk.Frame(scen, bg=BG)
+        grid.pack(fill="x", pady=2)
+        for index, (label, prompt) in enumerate(self.SCENARIOS):
+            btn = tk.Button(
+                grid, text=shape(label), command=lambda p=prompt: self._run_scenario(p),
+                bg=PANEL, fg=FG, font=FONT_UI, relief="flat", padx=8, pady=3, cursor="hand2",
+                activebackground=ACCENT, activeforeground="white", anchor="e", justify="right",
+            )
+            btn.grid(row=index // 2, column=index % 2, sticky="ew", padx=2, pady=2)
+        grid.columnconfigure(0, weight=1)
+        grid.columnconfigure(1, weight=1)
+
         wrap = tk.Frame(self, bg=BG)
         wrap.pack(fill="both", expand=True, padx=16, pady=4)
         self.text = tk.Text(
             wrap, wrap="word", bg=PANEL, fg=FG, font=("Segoe UI", 10), relief="flat",
-            padx=12, pady=10, spacing3=4, height=18,
+            padx=12, pady=10, spacing3=4, height=8,
         )
         sb = ttk.Scrollbar(wrap, command=self.text.yview)
         self.text.configure(yscrollcommand=sb.set, state="disabled")
@@ -746,29 +772,6 @@ class CapabilitiesDialog(tk.Toplevel):
         self.text.tag_configure("err", foreground=ERR_C, justify="right")
         self.text.tag_configure("idle", foreground=MUTED, justify="right")
         self.text.tag_configure("head", foreground=FG, font=("Segoe UI", 11, "bold"), justify="right")
-
-        scen = tk.Frame(self, bg=BG)
-        scen.pack(fill="x", padx=16, pady=(6, 0))
-        tk.Label(scen, text=shape("سيناريوهات جاهزة"), font=("Segoe UI", 11, "bold"), bg=BG, fg=FG, anchor="e").pack(
-            fill="x"
-        )
-        grid = tk.Frame(scen, bg=BG)
-        grid.pack(fill="x", pady=4)
-        for label, prompt in self.SCENARIOS:
-            btn = tk.Button(
-                grid, text=shape(label), command=lambda p=prompt: self._run_scenario(p),
-                bg=PANEL, fg=FG, font=FONT_UI, relief="flat", padx=8, pady=4, cursor="hand2",
-                activebackground=ACCENT, activeforeground="white", anchor="e", justify="right",
-            )
-            btn.pack(fill="x", pady=2)
-
-        foot = tk.Frame(self, bg=BG)
-        foot.pack(side="bottom", fill="x", padx=16, pady=10)
-        app._button(foot, "انسخ اللوج", self.copy_log, OK_C, width=14).pack(side="right")
-        app._button(foot, "تحديث", self.refresh, PANEL, width=10).pack(side="right", padx=8)
-        app._button(foot, "إغلاق", self.destroy, PANEL, width=10).pack(side="left")
-        self.note = tk.Label(self, text="", font=FONT_UI, bg=BG, fg=MUTED, anchor="e")
-        self.note.pack(side="bottom", fill="x", padx=16)
 
         self.refresh()
         self.after(150, self._pump)
