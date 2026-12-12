@@ -54,8 +54,6 @@ class RafiqApp:
         root.configure(bg=BG)
         self._build()
         root.after(80, self._pump)
-        # الترتيب على الشاشة مسؤولية ويندوز؛ إحنا بنشكّل بس (شوف arabic.display)
-        self.reorders = arabic_mod.widget_reorders()
         if first_run_check and not config.is_configured(self.cfg):
             root.after(250, lambda: self.open_settings(first_run=True))
 
@@ -908,7 +906,7 @@ def smoke(png_main: str, png_caps: str, report_path: str) -> int:
     for _ in range(25):
         root.update()
         _time.sleep(0.04)
-    lines.append(f"bidi_widget_reorders: {arabic_mod.widget_reorders()}")
+    lines.append(f"arabic_libs: {arabic_mod.libraries_ok()}")
     lines.append(f"display_sample_hex: {shape('فحص القدرات').encode('unicode_escape').decode()}")
     try:
         from PIL import ImageGrab

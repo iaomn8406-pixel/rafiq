@@ -7,6 +7,9 @@ a = Analysis(
     binaries=[],
     datas=[],
     hiddenimports=[
+        "arabic_reshaper",
+        "bidi",
+        "bidi.algorithm",
         "pyautogui",
         "pyperclip",
         "rafiq.arabic",

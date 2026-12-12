@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from rafiq import agent as agent_mod, capabilities, config, tools, verify  # noqa: E402
 from rafiq import arabic as arabic_mod  # noqa: E402
-from rafiq.arabic import base_is_rtl, mirror, reshape, shape, visual  # noqa: E402
+from rafiq.arabic import reshape, shape  # noqa: E402
 from rafiq.log import ActionLog  # noqa: E402
 from rafiq.repeat import RepeatGuard  # noqa: E402
 from rafiq.request import OPEN, PLAY, READ, SEARCH, TYPE, URL, looks_like_question, parse  # noqa: E402
@@ -79,41 +79,20 @@ class RequestParserTests(unittest.TestCase):
         self.assertIn(norm("أغاني"), norm(p.understood_ar))
 
 
-class ArabicLineDirectionTests(unittest.TestCase):
-    """السطر اللي بيبدأ برمز أو رقم لازم يتقلب كله، مش كلمة كلمة."""
-
-    def test_bullet_line_keeps_word_order(self):
-        plain = visual(reshape("مش متجربة — دوس افحص الان"))
-        dotted = visual(reshape("● مش متجربة — دوس افحص الان"))
-        self.assertTrue(dotted.rstrip().endswith("●"), "النقطة لازم تروح آخر السطر (يمين)")
-        self.assertIn(plain.rstrip(), dotted, "نفس ترتيب الكلمات زي السطر من غير النقطة")
-
-    def test_number_led_line_is_rtl(self):
-        self.assertTrue(base_is_rtl("1. افتح برنامج واكتب فيه"))
-        self.assertFalse(base_is_rtl("Open Chrome now"))
-        self.assertTrue(base_is_rtl("نجحت 3 · فشلت 0"))
-
-    def test_pure_arabic_and_latin_unchanged(self):
-        self.assertEqual(visual(reshape("معلومات الجهاز")), "ﺯﺎﻬﺠﻟﺍ ﺕﺎﻣﻮﻠﻌﻣ")
-        self.assertEqual(visual("Open Chrome"), "Open Chrome")
-
-
 class DisplayMatchesOriginalTests(unittest.TestCase):
-    """النص اللي بيتعرض لازم يقرا زي النص الأصلي بالحرف — مش بس إنه موجود."""
+    """النص اللي بيتعرض لازم يطابق اللي المكتبة المعيارية بتنتجه بالحرف."""
 
     SAMPLES = ("فحص القدرات", "التأكيد: قراءة الوقت والبطارية", "معلومات الجهاز")
 
-    def tearDown(self):
-        arabic_mod.set_widget_reorders(False)
+    def test_display_matches_standard_libraries(self):
+        """نفس ناتج arabic_reshaper + python-bidi بالحرف (مفيش ترتيب يدوي)."""
+        import arabic_reshaper
+        from bidi.algorithm import get_display
 
-    def test_display_reads_back_as_the_original(self):
-        """قراءة السطر المعروض من اليمين للشمال لازم ترجع النص الأصلي بالحرف."""
+        self.assertTrue(arabic_mod.libraries_ok(), "المكتبات لازم تكون متسطبة")
         for text in self.SAMPLES:
             with self.subTest(text=text):
-                shown = shape(text)
-                back = mirror("".join(reversed(shown)))
-                # المسافات حوالين الرموز بتتحرك مع ترتيب bidi، فبنقارن الحروف
-                self.assertEqual(back.replace(" ", ""), reshape(text).replace(" ", ""))
+                self.assertEqual(shape(text), get_display(arabic_reshaper.reshape(text)))
 
     def test_display_is_idempotent(self):
         for text in self.SAMPLES:
@@ -122,18 +101,21 @@ class DisplayMatchesOriginalTests(unittest.TestCase):
                 self.assertEqual(shape(once), once, "لو النص عدى على الدالة مرتين ميتغيرش")
 
     def test_capability_line_and_scenario_label(self):
-        """سطر قدرة كامل (أقواس ونقطتين) وليبل سيناريو (رقم ونقطة) — الحروف زي الأصل."""
+        """الجمل اللي كانت بايظة بالظبط: أقواس، ●، رقم ونقطة."""
+        import arabic_reshaper
+        from bidi.algorithm import get_display
+
         cap_line = "التأكيد: قراءة الوقت والبطارية والمساحة (قراءة مباشرة)"
-        scenario = "١. افتح برنامج واكتب فيه"
         status = "● مش متجربة — دوس «افحص الآن»"
-        for text in (cap_line, scenario, status):
+        scenario = "١. افتح برنامج واكتب فيه"
+        for text in (cap_line, status, scenario):
             with self.subTest(text=text):
-                shown = shape(text)
-                # النص اللي بيتعرض، لو اتقري من اليمين للشمال (مع عكس العلامات)، لازم يرجع الأصل
-                self.assertEqual(
-                    mirror("".join(reversed(shown))).replace(" ", ""),
-                    reshape(text).replace(" ", ""),
-                )
+                self.assertEqual(shape(text), get_display(arabic_reshaper.reshape(text)))
+        # الأقواس في الناحية الصح: القوس اللي بيقفل الجملة يبقى آخر النص المعروض
+        self.assertTrue(shape(cap_line).startswith("("), shape(cap_line))
+        self.assertTrue(shape(cap_line).endswith("ﺪﻴﻛﺄﺘﻟﺍ"), shape(cap_line))
+        # النقطة ● بتبقى في آخر السطر المعروض (يعني أقصى اليمين وقت العرض)
+        self.assertTrue(shape(status).rstrip().endswith("●"), shape(status))
 
 
 class RepeatGuardTests(unittest.TestCase):

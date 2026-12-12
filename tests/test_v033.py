@@ -1,7 +1,7 @@
 """اختبارات v0.3.3: تشكيل العربي والترتيب البصري، واللصق في خانات الإدخال."""
 import unittest
 
-from rafiq.arabic import LIGATURES, FORMS, reshape, shape, visual, visual_line
+from rafiq.arabic import LIGATURES, FORMS, reshape, shape
 from rafiq.clipboard import attach_paste, paste_into, sanitize_value
 
 
@@ -69,28 +69,17 @@ class ArabicShapeTests(unittest.TestCase):
         self.assertEqual(reshape("لا"), LIGATURES[("ل", "ا")]["isolated"])
 
     def test_latin_is_untouched(self):
-        self.assertEqual(visual("Hello 123"), "Hello 123")
         self.assertEqual(shape("Hello 123"), "Hello 123")
 
-    def test_arabic_is_reversed_for_visual_order(self):
-        shaped = visual(reshape("سلام"))
-        self.assertEqual(shaped, "".join(reversed(reshape("سلام"))))
-
-    def test_mixed_line_keeps_latin_order(self):
-        out = visual(reshape("افتح Chrome"))
-        self.assertTrue(out.strip().startswith("Chrome"))
-        self.assertIn("ﺢﺘﻓﺍ", out)
-
     def test_multi_line_is_shaped_per_line(self):
-        out = visual(reshape("سلام\nعليكم"))
+        out = shape("سلام\nعليكم")
         self.assertEqual(len(out.split("\n")), 2)
 
     def test_empty_text(self):
         self.assertEqual(shape(""), "")
-        self.assertEqual(visual_line(""), "")
 
-    def test_digits_are_not_reversed(self):
-        self.assertIn("123", visual_line("رقم 123"))
+    def test_digits_are_kept(self):
+        self.assertIn("123", shape("رقم 123"))
 
 
 class SanitizeTests(unittest.TestCase):
