@@ -77,6 +77,7 @@ def _selftest(path: str) -> int:
         f"shape_joins: {joined}",
         f"shape_reordered: {reordered}",
         f"shape_ok: {bool(forms_only and joined and reordered)}",
+        f"display_is_raw: {__import__('rafiq.arabic', fromlist=['display']).display(sample) == sample}",
         f"sanitize: {cleaned}",
         f"paste_ok: {paste_ok}",
         f"paste_hooks: {'ok' if hooks_ok and paste_ok else 'broken'}",

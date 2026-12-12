@@ -40,6 +40,7 @@ jobs:
           if (-not (Select-String -Path $report -Pattern "shape_ok: True" -Quiet)) { throw "Arabic shaping broken inside the exe" }
           if (-not (Select-String -Path $report -Pattern "paste_hooks: ok" -Quiet)) { throw "Paste hooks broken inside the exe" }
           if (-not (Select-String -Path $report -Pattern "request_parse: ok" -Quiet)) { throw "Request parser or capability registry broken inside the exe" }
+          if (-not (Select-String -Path $report -Pattern "display_is_raw: True" -Quiet)) { throw "Text pipeline is not passing raw text (double shaping would reverse Arabic)" }
 
       - name: UI smoke (فحص الشاشة بصورة)
         continue-on-error: true

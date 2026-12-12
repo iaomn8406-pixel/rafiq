@@ -80,42 +80,35 @@ class RequestParserTests(unittest.TestCase):
 
 
 class DisplayMatchesOriginalTests(unittest.TestCase):
-    """النص اللي بيتعرض لازم يطابق اللي المكتبة المعيارية بتنتجه بالحرف."""
+    """النص اللي بيتحط في الـwidget = النص الأصلي زي ما هو (ويندوز هو اللي بيشكّل ويرتب)."""
 
-    SAMPLES = ("فحص القدرات", "التأكيد: قراءة الوقت والبطارية", "معلومات الجهاز")
+    SAMPLES = (
+        "فحص القدرات",
+        "التأكيد: قراءة الوقت والبطارية والمساحة (قراءة مباشرة)",
+        "● مش متجربة — دوس «افحص الآن»",
+        "١. افتح برنامج واكتب فيه",
+    )
 
-    def test_display_matches_standard_libraries(self):
-        """نفس ناتج arabic_reshaper + python-bidi بالحرف (مفيش ترتيب يدوي)."""
-        import arabic_reshaper
-        from bidi.algorithm import get_display
-
-        self.assertTrue(arabic_mod.libraries_ok(), "المكتبات لازم تكون متسطبة")
+    def test_display_is_identity(self):
         for text in self.SAMPLES:
             with self.subTest(text=text):
-                self.assertEqual(shape(text), get_display(arabic_reshaper.reshape(text)))
+                self.assertEqual(shape(text), text)
 
-    def test_display_is_idempotent(self):
+    def test_no_shaping_or_reordering_is_applied(self):
+        """مفيش حروف بأشكال العرض ولا ترتيب معكوس — ده اللي كان بيقلب النص."""
         for text in self.SAMPLES:
             with self.subTest(text=text):
-                once = shape(text)
-                self.assertEqual(shape(once), once, "لو النص عدى على الدالة مرتين ميتغيرش")
+                shown = shape(text)
+                self.assertNotIn("\ufe70", shown)
+                self.assertNotIn("\ufeff", shown)
+                self.assertEqual(list(shown), list(text))
 
-    def test_capability_line_and_scenario_label(self):
-        """الجمل اللي كانت بايظة بالظبط: أقواس، ●، رقم ونقطة."""
-        import arabic_reshaper
-        from bidi.algorithm import get_display
+    @unittest.skipUnless(__import__("importlib").util.find_spec("tkinter"), "tkinter مش متاح")
+    def test_widget_pipeline_converts_once(self):
+        """مسار النص (textui) مبيغيّرش النص، وبيقبل التطبيق مرتين من غير ما يقلبه."""
+        from rafiq import textui
 
-        cap_line = "التأكيد: قراءة الوقت والبطارية والمساحة (قراءة مباشرة)"
-        status = "● مش متجربة — دوس «افحص الآن»"
-        scenario = "١. افتح برنامج واكتب فيه"
-        for text in (cap_line, status, scenario):
-            with self.subTest(text=text):
-                self.assertEqual(shape(text), get_display(arabic_reshaper.reshape(text)))
-        # الأقواس في الناحية الصح: القوس اللي بيقفل الجملة يبقى آخر النص المعروض
-        self.assertTrue(shape(cap_line).startswith("("), shape(cap_line))
-        self.assertTrue(shape(cap_line).endswith("ﺪﻴﻛﺄﺘﻟﺍ"), shape(cap_line))
-        # النقطة ● بتبقى في آخر السطر المعروض (يعني أقصى اليمين وقت العرض)
-        self.assertTrue(shape(status).rstrip().endswith("●"), shape(status))
+        self.assertEqual(textui.convert(None, "test", "معلومات الجهاز"), "معلومات الجهاز")
 
 
 class RepeatGuardTests(unittest.TestCase):
