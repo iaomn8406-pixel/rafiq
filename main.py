@@ -25,7 +25,7 @@ def _selftest(path: str) -> int:
     from rafiq.tools import IMPL
 
     sample = "سلام عليكم"
-    shaped = shape(sample)
+    shaped = reshape(sample)  # التشكيل أداة مساعدة؛ العرض نفسه بيسيب النص خام
     forms_only = all(0xFE70 <= ord(ch) <= 0xFEFF or ch.isspace() for ch in shaped)
     joined = reshape("بب")[0] != "ب"
     reordered = shaped != sample
