@@ -102,13 +102,25 @@ def _standard_display(text: str) -> str:
     return get_display(arabic_reshaper.reshape(text))
 
 
-def display(text: str) -> str:
-    """النص اللي بيتحط في أي widget: زي ما هو بالظبط.
+RLM = "\u200f"
 
-    Tk على ويندوز بيشكّل العربي ويرتبه بنفسه (اتأكدنا بالتجربة --text-probe)،
-    فأي معالجة من عندنا بتعمل ترتيب مزدوج وتقلب النص.
+
+def display(text: str) -> str:
+    """النص اللي بيتحط في أي widget: زي ما هو، plus RLM لو السطر بيبدأ بحرف محايد.
+
+    Tk على ويندوز بيشكّل العربي ويرتبه بنفسه (اتأكدنا بالتجربة --text-probe)، فأي
+    معالجة من عندنا بتعمل ترتيب مزدوج وتقلب النص. اللي محتاجينه بس: لو السطر فيه
+    عربي وبيبدأ برمز محايد (●، رقم، قوس) اتجاه الفقرة بيبقى LTR والنقطة تروح الشمال،
+    فبنحط RLM (علامة من اليمين لليسار) في الأول عشان الفقرة تبقى RTL من غير أي تشكيل.
     """
-    return str(text)
+    raw = str(text)
+    if not raw:
+        return raw
+    first = next((ch for ch in raw if not ch.isspace()), "")
+    if first and unicodedata.bidirectional(first) not in ("R", "AL"):
+        if any(unicodedata.bidirectional(ch) in ("R", "AL") for ch in raw):
+            return RLM + raw
+    return raw
 
 
 def shape(text: str) -> str:

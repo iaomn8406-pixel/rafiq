@@ -990,7 +990,7 @@ def text_probe(png_path: str, report_path: str) -> int:
     lines = []
     for sample in samples:
         for kind in ("label", "button"):
-            for mode in ("display", "raw"):
+            for mode in ("display", "raw", "raw+rlm"):
                 row = tk.Frame(root, bg=BG)
                 row.pack(fill="x", padx=10, pady=2)
                 tk.Label(row, text=f"{kind}/{mode}:", font=("Consolas", 9), bg=BG, fg=MUTED, width=16,
@@ -1000,7 +1000,12 @@ def text_probe(png_path: str, report_path: str) -> int:
                 else:
                     widget = tk.Button(row, font=FONT_UI, bg=PANEL, fg=FG, relief="flat", padx=6, pady=3)
                 widget.pack(side="right", fill="x", expand=True)
-                value = _display(sample) if mode == "display" else sample
+                if mode == "display":
+                    value = _display(sample)
+                elif mode == "raw+rlm":
+                    value = "\u200f" + sample
+                else:
+                    value = sample
                 widget.tk.call(widget._w, "configure", "-text", value)
                 lines.append(f"{kind}/{mode}: orig={sample[:30]!r} shown_hex={value[:60].encode('unicode_escape').decode()}")
     for _ in range(30):

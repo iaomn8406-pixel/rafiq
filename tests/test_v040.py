@@ -89,19 +89,30 @@ class DisplayMatchesOriginalTests(unittest.TestCase):
         "١. افتح برنامج واكتب فيه",
     )
 
-    def test_display_is_identity(self):
+    def test_display_is_identity_or_rlm(self):
+        """النص زي ما هو، ولو بيبدأ برمز محايد بيتحط RLM في أوله (من غير أي تشكيل)."""
         for text in self.SAMPLES:
             with self.subTest(text=text):
-                self.assertEqual(shape(text), text)
+                shown = shape(text)
+                if shown.startswith("\u200f"):
+                    self.assertEqual(shown[1:], text)
+                else:
+                    self.assertEqual(shown, text)
 
     def test_no_shaping_or_reordering_is_applied(self):
         """مفيش حروف بأشكال العرض ولا ترتيب معكوس — ده اللي كان بيقلب النص."""
         for text in self.SAMPLES:
             with self.subTest(text=text):
-                shown = shape(text)
+                shown = shape(text).lstrip("\u200f")
                 self.assertNotIn("\ufe70", shown)
                 self.assertNotIn("\ufeff", shown)
                 self.assertEqual(list(shown), list(text))
+
+    def test_neutral_led_lines_get_rlm(self):
+        self.assertTrue(shape("● مش متجربة").startswith("\u200f"))
+        self.assertTrue(shape("١. افتح برنامج").startswith("\u200f"))
+        self.assertFalse(shape("معلومات الجهاز").startswith("\u200f"))
+        self.assertFalse(shape("OpenAI").startswith("\u200f"), "نص لاتيني بحت ميتلمسش")
 
     @unittest.skipUnless(__import__("importlib").util.find_spec("tkinter"), "tkinter مش متاح")
     def test_widget_pipeline_converts_once(self):
