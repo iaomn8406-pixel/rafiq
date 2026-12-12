@@ -8,6 +8,7 @@ from datetime import datetime
 from tkinter import messagebox, ttk
 
 from . import capabilities, config, providers, tools, voice as voice_mod
+from . import arabic as arabic_mod
 from .arabic import shape
 from .clipboard import attach_paste, paste_into, sanitize_value
 from .agent import Agent
@@ -53,6 +54,9 @@ class RafiqApp:
         root.configure(bg=BG)
         self._build()
         root.after(80, self._pump)
+        root.update_idletasks()
+        # مرة واحدة: الـwidget بيرتب العربي بنفسه ولا لأ؟ عشان منعملش ترتيب مزدوج
+        self.reorders = arabic_mod.probe_widget_reorders(self.chat)
         if first_run_check and not config.is_configured(self.cfg):
             root.after(250, lambda: self.open_settings(first_run=True))
 
@@ -890,38 +894,51 @@ class CapabilitiesDialog(tk.Toplevel):
             self.note.config(text=shape(f"مش قادر أنسخ: {exc}"), fg=ERR_C)
 
 
-def smoke(png_path: str, report_path: str) -> int:
-    """فحص واجهة بدون تفاعل: يبني الشاشة، يفتح «فحص القدرات»، ويصوّرها (بيتشغل في الـCI)."""
+def smoke(png_main: str, png_caps: str, report_path: str) -> int:
+    """فحص واجهة بدون تفاعل: يصوّر الشاشة الرئيسية وشاشة فحص القدرات (بيتشغل في الـCI)."""
     import time as _time
 
     lines: list = []
     ok = True
     root = tk.Tk()
-    # الشاشة الرئيسية برة الكادر عشان الصورة تبقى لشاشة فحص القدرات لوحدها
-    root.geometry("980x720+1400+0")
+    root.geometry("960x700+0+0")
     app = RafiqApp(root, first_run_check=False)
     for child in list(root.winfo_children()):
         if isinstance(child, tk.Toplevel):
             child.destroy()
-    dialog = CapabilitiesDialog(app)
-    dialog.geometry("900x660+0+0")
-    for _ in range(30):
+    for _ in range(25):
         root.update()
-        _time.sleep(0.05)
+        _time.sleep(0.04)
+    lines.append(f"bidi_widget_reorders: {arabic_mod.widget_reorders()}")
+    lines.append(f"display_sample_hex: {shape('فحص القدرات').encode('unicode_escape').decode()}")
     try:
         from PIL import ImageGrab
 
-        shot = ImageGrab.grab()
-        shot.save(png_path)
-        lines.append(f"screen: {shot.size[0]}x{shot.size[1]}")
+        ImageGrab.grab().save(png_main)
+        lines.append("main_shot: ok")
     except Exception as exc:  # noqa: BLE001
         ok = False
-        lines.append(f"screenshot_failed: {type(exc).__name__}: {exc}")
+        lines.append(f"main_shot_failed: {type(exc).__name__}: {exc}")
+
+    dialog = CapabilitiesDialog(app)
+    dialog.geometry("900x660+0+0")
+    dialog.lift()
+    for _ in range(25):
+        root.update()
+        _time.sleep(0.04)
+    try:
+        from PIL import ImageGrab
+
+        ImageGrab.grab().save(png_caps)
+        lines.append("caps_shot: ok")
+    except Exception as exc:  # noqa: BLE001
+        ok = False
+        lines.append(f"caps_shot_failed: {type(exc).__name__}: {exc}")
     rows = len(capabilities.all_caps())
     lines.append(f"caps_rows: {rows}")
     lines.append(f"dialog_size: {dialog.winfo_width()}x{dialog.winfo_height()}")
     lines.append(f"scenarios: {len(dialog.SCENARIOS)}")
-    lines.append(f"summary: {dialog.summary.cget('text')}")
+    lines.append(f"summary: {dialog.summary.cget('text').encode('unicode_escape').decode()}")
     lines.append(f"rows_rendered: {dialog.text.index('end-1c')}")
     lines.append(f"log_chars: {len(dialog.log_text())}")
     try:

@@ -135,5 +135,54 @@ def visual(text: str) -> str:
     return "\n".join(visual_line(line) for line in str(text).split("\n"))
 
 
+# هل الـwidget بيرتب العربي بنفسه (bidi)؟ لو أيوه، إحنا نعمل التشكيل بس ونسيبه هو يرتب.
+# الافتراضي False لأن Tk 8.6 على ويندوز غالبًا بيرسم من الشمال لليمين زي ما هو.
+_WIDGET_REORDERS = False
+
+
+def set_widget_reorders(value: bool) -> None:
+    """بتتظبط مرة واحدة عند بداية التشغيل من نتيجة probe_widget_reorders."""
+    global _WIDGET_REORDERS
+    _WIDGET_REORDERS = bool(value)
+
+
+def widget_reorders() -> bool:
+    return _WIDGET_REORDERS
+
+
+def display(text: str) -> str:
+    """النص اللي بيتحط في الـwidget: تشكيل دايماً، وترتيب بصري بس لو الـwidget مش بيرتب."""
+    shaped = reshape(str(text))
+    return shaped if _WIDGET_REORDERS else visual(shaped)
+
+
 def shape(text: str) -> str:
-    return visual(reshape(str(text)))
+    """اختصار قديم لـdisplay (كل الواجهة بتنادي عليه)."""
+    return display(str(text))
+
+
+def probe_widget_reorders(widget) -> bool:
+    """بيقيس بنفسه: الـwidget بيرتب العربي ولا بيرسمه من الشمال لليمين؟
+
+    بنحط حرفين عربيين وبنسأل Tk عن مكان كل واحد على الشاشة. لو الحرف الأول
+    (اللي المفروض يبقى على اليمين في العربي) طلع على شمال التاني، يبقى الـwidget
+    مش بيرتب، وإحنا اللي لازم نرتب.
+    """
+    verdict = False
+    try:
+        widget.delete("probe.start", "probe.end")
+        widget.insert("end", "اب\nAB", "probe")
+        widget.update_idletasks()
+        first = widget.bbox("end-2l")
+        second = widget.bbox("end-2l+1c")
+        ctrl_first = widget.bbox("end-1l")
+        ctrl_second = widget.bbox("end-1l+1c")
+        widget.delete("end-2l", "end")
+        widget.update_idletasks()
+        control_ok = bool(ctrl_first and ctrl_second and ctrl_first[0] < ctrl_second[0])
+        if first and second and control_ok:
+            verdict = first[0] > second[0]
+    except Exception:
+        verdict = False
+    set_widget_reorders(verdict)
+    return verdict

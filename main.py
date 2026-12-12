@@ -98,14 +98,15 @@ def main() -> int:
         return _selftest(target)
     if "--ui-smoke" in sys.argv:
         index = sys.argv.index("--ui-smoke")
-        png = sys.argv[index + 1] if index + 1 < len(sys.argv) else "ui-smoke.png"
-        report = sys.argv[index + 2] if index + 2 < len(sys.argv) else "ui-smoke.txt"
+        png_main = sys.argv[index + 1] if index + 1 < len(sys.argv) else "ui-smoke-main.png"
+        png_caps = sys.argv[index + 2] if index + 2 < len(sys.argv) else "ui-smoke-caps.png"
+        report = sys.argv[index + 3] if index + 3 < len(sys.argv) else "ui-smoke.txt"
         try:
             from rafiq.ui import smoke
         except Exception as exc:  # pragma: no cover
             print(f"مش قادر أفتح الواجهة: {exc}")
             return 1
-        return smoke(png, report)
+        return smoke(png_main, png_caps, report)
     _enable_dpi()
     try:
         from rafiq.ui import launch

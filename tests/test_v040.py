@@ -12,7 +12,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from rafiq import agent as agent_mod, capabilities, config, tools, verify  # noqa: E402
-from rafiq.arabic import base_is_rtl, shape  # noqa: E402
+from rafiq import arabic as arabic_mod  # noqa: E402
+from rafiq.arabic import base_is_rtl, reshape, shape  # noqa: E402
 from rafiq.log import ActionLog  # noqa: E402
 from rafiq.repeat import RepeatGuard  # noqa: E402
 from rafiq.request import OPEN, PLAY, READ, SEARCH, TYPE, URL, looks_like_question, parse  # noqa: E402
@@ -95,6 +96,45 @@ class ArabicLineDirectionTests(unittest.TestCase):
     def test_pure_arabic_and_latin_unchanged(self):
         self.assertEqual(shape("معلومات الجهاز"), "ﺯﺎﻬﺠﻟﺍ ﺕﺎﻣﻮﻠﻌﻣ")
         self.assertEqual(shape("Open Chrome"), "Open Chrome")
+
+
+class DisplayMatchesOriginalTests(unittest.TestCase):
+    """النص اللي بيتعرض لازم يقرا زي النص الأصلي بالحرف — مش بس إنه موجود."""
+
+    SAMPLES = ("فحص القدرات", "التأكيد: قراءة الوقت والبطارية", "معلومات الجهاز")
+
+    def tearDown(self):
+        arabic_mod.set_widget_reorders(False)
+
+    def test_widget_mode_sends_logical_text_with_joined_letters(self):
+        arabic_mod.set_widget_reorders(True)
+        for text in self.SAMPLES:
+            with self.subTest(text=text):
+                self.assertEqual(shape(text), reshape(text), "الـwidget بيرتب، فإحنا بنشكّل بس")
+
+    def test_manual_mode_display_reads_back_as_original(self):
+        arabic_mod.set_widget_reorders(False)
+        for text in self.SAMPLES:
+            with self.subTest(text=text):
+                shown = shape(text)
+                # المسافات حوالين الرموز بتتحرك مع الترتيب، فبنقارن الحروف نفسها
+                self.assertEqual("".join(reversed(shown)).replace(" ", ""), reshape(text).replace(" ", ""),
+                                 "قراءة السطر من اليمين للشمال لازم ترجع النص الأصلي")
+                self.assertNotEqual(shown, reshape(text), "لازم يكون مرتب بصريًا")
+
+    def test_probe_defaults_to_manual_without_a_widget(self):
+        class Broken:
+            def delete(self, *a):
+                raise RuntimeError("no widget")
+
+            def insert(self, *a):
+                raise RuntimeError("no widget")
+
+            def update_idletasks(self):
+                raise RuntimeError("no widget")
+
+        self.assertFalse(arabic_mod.probe_widget_reorders(Broken()))
+        self.assertFalse(arabic_mod.widget_reorders())
 
 
 class RepeatGuardTests(unittest.TestCase):
