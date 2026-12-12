@@ -94,6 +94,21 @@ def reshape(text: str) -> str:
     return "".join(out)
 
 
+def base_is_rtl(line: str) -> bool:
+    """اتجاه السطر من أول حرف له اتجاه حقيقي (بندور على العربي/اللاتيني ونتجاهل الرموز والأرقام).
+
+    قبل كده كان أول رمز زي «●» أو رقم هو اللي بيحدد الاتجاه، فسطر زي
+    «● مش متجربة — دوس» كان بيتقلب غلط وكل كلمة تطلع معكوسة.
+    """
+    for ch in str(line or ""):
+        kind = unicodedata.bidirectional(ch)
+        if kind in ("R", "AL"):
+            return True
+        if kind == "L":
+            return False
+    return True
+
+
 def _runs(line: str) -> list:
     runs = []
     for ch in line:
@@ -109,8 +124,7 @@ def visual_line(line: str) -> str:
     if not line or not any(is_rtl(ch) for ch in line):
         return line
     runs = _runs(line)
-    first_strong = next((rtl for rtl, chars in runs if any(not ch.isspace() for ch in chars)), True)
-    ordered = list(reversed(runs)) if first_strong else runs
+    ordered = list(reversed(runs)) if base_is_rtl(line) else runs
     parts = []
     for rtl, chars in ordered:
         parts.append("".join(reversed(chars)) if rtl else "".join(chars))

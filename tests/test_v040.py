@@ -12,6 +12,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from rafiq import agent as agent_mod, capabilities, config, tools, verify  # noqa: E402
+from rafiq.arabic import base_is_rtl, shape  # noqa: E402
 from rafiq.log import ActionLog  # noqa: E402
 from rafiq.repeat import RepeatGuard  # noqa: E402
 from rafiq.request import OPEN, PLAY, READ, SEARCH, TYPE, URL, looks_like_question, parse  # noqa: E402
@@ -75,6 +76,25 @@ class RequestParserTests(unittest.TestCase):
         p = parse("افتح يوتيوب ودور على أغاني عربية")
         self.assertEqual(p.app, "يوتيوب")
         self.assertIn(norm("أغاني"), norm(p.understood_ar))
+
+
+class ArabicLineDirectionTests(unittest.TestCase):
+    """السطر اللي بيبدأ برمز أو رقم لازم يتقلب كله، مش كلمة كلمة."""
+
+    def test_bullet_line_keeps_word_order(self):
+        plain = shape("مش متجربة — دوس افحص الان")
+        dotted = shape("● مش متجربة — دوس افحص الان")
+        self.assertTrue(dotted.rstrip().endswith("●"), "النقطة لازم تروح آخر السطر (يمين)")
+        self.assertIn(plain.rstrip(), dotted, "نفس ترتيب الكلمات زي السطر من غير النقطة")
+
+    def test_number_led_line_is_rtl(self):
+        self.assertTrue(base_is_rtl("1. افتح برنامج واكتب فيه"))
+        self.assertFalse(base_is_rtl("Open Chrome now"))
+        self.assertTrue(base_is_rtl("نجحت 3 · فشلت 0"))
+
+    def test_pure_arabic_and_latin_unchanged(self):
+        self.assertEqual(shape("معلومات الجهاز"), "ﺯﺎﻬﺠﻟﺍ ﺕﺎﻣﻮﻠﻌﻣ")
+        self.assertEqual(shape("Open Chrome"), "Open Chrome")
 
 
 class RepeatGuardTests(unittest.TestCase):

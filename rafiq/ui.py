@@ -53,7 +53,7 @@ class RafiqApp:
         root.configure(bg=BG)
         self._build()
         root.after(80, self._pump)
-        if not config.is_configured(self.cfg):
+        if first_run_check and not config.is_configured(self.cfg):
             root.after(250, lambda: self.open_settings(first_run=True))
 
     # ------------------------------ البناء ------------------------------
@@ -893,10 +893,14 @@ def smoke(png_path: str, report_path: str) -> int:
     lines: list = []
     ok = True
     root = tk.Tk()
-    root.geometry("980x720+0+0")
+    # الشاشة الرئيسية برة الكادر عشان الصورة تبقى لشاشة فحص القدرات لوحدها
+    root.geometry("980x720+1400+0")
     app = RafiqApp(root, first_run_check=False)
+    for child in list(root.winfo_children()):
+        if isinstance(child, tk.Toplevel):
+            child.destroy()
     dialog = CapabilitiesDialog(app)
-    dialog.geometry("780x730+10+0")
+    dialog.geometry("900x730+0+0")
     for _ in range(30):
         root.update()
         _time.sleep(0.05)
