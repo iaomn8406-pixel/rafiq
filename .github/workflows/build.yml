@@ -43,16 +43,20 @@ jobs:
 
       - name: UI smoke (فحص الشاشة بصورة)
         continue-on-error: true
+        timeout-minutes: 4
         shell: pwsh
         run: |
-          Start-Process -FilePath "dist/Rafiq/Rafiq.exe" -ArgumentList "--ui-smoke","ui-smoke-main.png","ui-smoke-caps.png","ui-smoke.txt" -Wait
+          $p = Start-Process -FilePath "dist/Rafiq/Rafiq.exe" -ArgumentList "--ui-smoke","ui-smoke-main.png","ui-smoke-caps.png","ui-smoke.txt" -PassThru
+          if (-not $p.WaitForExit(180000)) { Write-Output "ui-smoke timed out"; Stop-Process -Id $p.Id -Force }
           if (Test-Path ui-smoke.txt) { Get-Content ui-smoke.txt } else { Write-Output "ui-smoke.txt missing" }
 
       - name: Text probe (Label vs Button × display vs raw)
         continue-on-error: true
+        timeout-minutes: 4
         shell: pwsh
         run: |
-          Start-Process -FilePath "dist/Rafiq/Rafiq.exe" -ArgumentList "--text-probe","text-probe.png","text-probe.txt" -Wait
+          $p = Start-Process -FilePath "dist/Rafiq/Rafiq.exe" -ArgumentList "--text-probe","text-probe.png","text-probe.txt" -PassThru
+          if (-not $p.WaitForExit(180000)) { Write-Output "text-probe timed out"; Stop-Process -Id $p.Id -Force }
           if (Test-Path text-probe.txt) { Get-Content text-probe.txt } else { Write-Output "text-probe.txt missing" }
 
       - name: Upload UI smoke

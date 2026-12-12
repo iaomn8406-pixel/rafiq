@@ -894,63 +894,79 @@ class CapabilitiesDialog(tk.Toplevel):
 
 def smoke(png_main: str, png_caps: str, report_path: str) -> int:
     """فحص واجهة بدون تفاعل: يصوّر الشاشة الرئيسية وشاشة فحص القدرات (بيتشغل في الـCI)."""
+    import os as _os
+    import threading as _threading
     import time as _time
+    import traceback
+
+    def _watchdog() -> None:
+        _time.sleep(120)
+        print("ui-smoke watchdog: forcing exit")
+        _os._exit(3)
+
+    _threading.Thread(target=_watchdog, daemon=True).start()
 
     lines: list = []
     ok = True
-    root = tk.Tk()
-    root.geometry("960x700+0+0")
-    app = RafiqApp(root, first_run_check=False)
-    for child in list(root.winfo_children()):
-        if isinstance(child, tk.Toplevel):
-            child.destroy()
-    for _ in range(25):
-        root.update()
-        _time.sleep(0.04)
-    lines.append(f"arabic_libs: {arabic_mod.libraries_ok()}")
-    lines.extend(textui.report_lines())
-    lines.append(f"display_sample_hex: {shape('فحص القدرات').encode('unicode_escape').decode()}")
+    root = None
     try:
-        from PIL import ImageGrab
+        root = tk.Tk()
+        root.geometry("960x700+0+0")
+        app = RafiqApp(root, first_run_check=False)
+        for child in list(root.winfo_children()):
+            if isinstance(child, tk.Toplevel):
+                child.destroy()
+        for _ in range(25):
+            root.update()
+            _time.sleep(0.04)
+        lines.append(f"arabic_libs: {arabic_mod.libraries_ok()}")
+        lines.extend(textui.report_lines())
+        lines.append(f"display_sample_hex: {shape('فحص القدرات').encode('unicode_escape').decode()}")
+        try:
+            from PIL import ImageGrab
 
-        ImageGrab.grab().save(png_main)
-        lines.append("main_shot: ok")
-    except Exception as exc:  # noqa: BLE001
+            ImageGrab.grab().save(png_main)
+            lines.append("main_shot: ok")
+        except Exception as exc:  # noqa: BLE001
+            ok = False
+            lines.append(f"main_shot_failed: {type(exc).__name__}: {exc}")
+
+        dialog = CapabilitiesDialog(app)
+        dialog.geometry("900x660+0+0")
+        dialog.lift()
+        for _ in range(25):
+            root.update()
+            _time.sleep(0.04)
+        try:
+            from PIL import ImageGrab
+
+            ImageGrab.grab().save(png_caps)
+            lines.append("caps_shot: ok")
+        except Exception as exc:  # noqa: BLE001
+            ok = False
+            lines.append(f"caps_shot_failed: {type(exc).__name__}: {exc}")
+        rows = len(capabilities.all_caps())
+        lines.append(f"caps_rows: {rows}")
+        lines.append(f"dialog_size: {dialog.winfo_width()}x{dialog.winfo_height()}")
+        lines.append(f"scenarios: {len(dialog.SCENARIOS)}")
+        lines.append(f"summary: {dialog.summary.cget('text').encode('unicode_escape').decode()}")
+        lines.append(f"rows_rendered: {dialog.text.index('end-1c')}")
+        lines.append(f"log_chars: {len(dialog.log_text())}")
+        lines.append(f"ui_smoke: {'ok' if ok and rows >= 20 else 'broken'}")
+    except Exception:  # noqa: BLE001
         ok = False
-        lines.append(f"main_shot_failed: {type(exc).__name__}: {exc}")
-
-    dialog = CapabilitiesDialog(app)
-    dialog.geometry("900x660+0+0")
-    dialog.lift()
-    for _ in range(25):
-        root.update()
-        _time.sleep(0.04)
+        lines.append("ui_smoke: broken")
+        lines.append("traceback:")
+        lines.extend(traceback.format_exc().splitlines())
     try:
-        from PIL import ImageGrab
-
-        ImageGrab.grab().save(png_caps)
-        lines.append("caps_shot: ok")
-    except Exception as exc:  # noqa: BLE001
-        ok = False
-        lines.append(f"caps_shot_failed: {type(exc).__name__}: {exc}")
-    rows = len(capabilities.all_caps())
-    lines.append(f"caps_rows: {rows}")
-    lines.append(f"dialog_size: {dialog.winfo_width()}x{dialog.winfo_height()}")
-    lines.append(f"scenarios: {len(dialog.SCENARIOS)}")
-    lines.append(f"summary: {dialog.summary.cget('text').encode('unicode_escape').decode()}")
-    lines.append(f"rows_rendered: {dialog.text.index('end-1c')}")
-    lines.append(f"log_chars: {len(dialog.log_text())}")
-    try:
-        dialog.destroy()
-        root.update()
-        root.destroy()
+        if root is not None:
+            root.destroy()
     except Exception:
         pass
-    lines.append(f"ui_smoke: {'ok' if ok and rows >= 20 else 'broken'}")
     with open(report_path, "w", encoding="utf-8") as handle:
         handle.write("\n".join(lines) + "\n")
-    return 0 if ok else 1
-
+    print("\n".join(lines))
+    _os._exit(0 if ok else 1)
 
 
 def text_probe(png_path: str, report_path: str) -> int:
