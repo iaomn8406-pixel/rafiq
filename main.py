@@ -96,6 +96,16 @@ def main() -> int:
         index = sys.argv.index("--selftest")
         target = sys.argv[index + 1] if index + 1 < len(sys.argv) else "rafiq-selftest.txt"
         return _selftest(target)
+    if "--text-probe" in sys.argv:
+        index = sys.argv.index("--text-probe")
+        png = sys.argv[index + 1] if index + 1 < len(sys.argv) else "text-probe.png"
+        report = sys.argv[index + 2] if index + 2 < len(sys.argv) else "text-probe.txt"
+        try:
+            from rafiq.ui import text_probe
+        except Exception as exc:  # pragma: no cover
+            print(f"مش قادر أفتح الواجهة: {exc}")
+            return 1
+        return text_probe(png, report)
     if "--ui-smoke" in sys.argv:
         index = sys.argv.index("--ui-smoke")
         png_main = sys.argv[index + 1] if index + 1 < len(sys.argv) else "ui-smoke-main.png"

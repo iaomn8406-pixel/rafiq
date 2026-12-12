@@ -48,6 +48,13 @@ jobs:
           Start-Process -FilePath "dist/Rafiq/Rafiq.exe" -ArgumentList "--ui-smoke","ui-smoke-main.png","ui-smoke-caps.png","ui-smoke.txt" -Wait
           if (Test-Path ui-smoke.txt) { Get-Content ui-smoke.txt } else { Write-Output "ui-smoke.txt missing" }
 
+      - name: Text probe (Label vs Button × display vs raw)
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          Start-Process -FilePath "dist/Rafiq/Rafiq.exe" -ArgumentList "--text-probe","text-probe.png","text-probe.txt" -Wait
+          if (Test-Path text-probe.txt) { Get-Content text-probe.txt } else { Write-Output "text-probe.txt missing" }
+
       - name: Upload UI smoke
         if: always()
         uses: actions/upload-artifact@v4
@@ -57,6 +64,8 @@ jobs:
             ui-smoke-main.png
             ui-smoke-caps.png
             ui-smoke.txt
+            text-probe.png
+            text-probe.txt
           if-no-files-found: warn
 
       - name: Zip build

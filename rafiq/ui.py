@@ -7,7 +7,7 @@ import tkinter as tk
 from datetime import datetime
 from tkinter import messagebox, ttk
 
-from . import capabilities, config, providers, tools, voice as voice_mod
+from . import capabilities, config, providers, textui, tools, voice as voice_mod
 from . import arabic as arabic_mod
 from .arabic import shape
 from .clipboard import attach_paste, paste_into, sanitize_value
@@ -52,6 +52,7 @@ class RafiqApp:
         root.geometry("960x700")
         root.minsize(760, 560)
         root.configure(bg=BG)
+        textui.install()
         self._build()
         root.after(80, self._pump)
         if first_run_check and not config.is_configured(self.cfg):
@@ -907,6 +908,7 @@ def smoke(png_main: str, png_caps: str, report_path: str) -> int:
         root.update()
         _time.sleep(0.04)
     lines.append(f"arabic_libs: {arabic_mod.libraries_ok()}")
+    lines.extend(textui.report_lines())
     lines.append(f"display_sample_hex: {shape('فحص القدرات').encode('unicode_escape').decode()}")
     try:
         from PIL import ImageGrab
@@ -949,6 +951,56 @@ def smoke(png_main: str, png_caps: str, report_path: str) -> int:
         handle.write("\n".join(lines) + "\n")
     return 0 if ok else 1
 
+
+
+def text_probe(png_path: str, report_path: str) -> int:
+    """تجربة مضبوطة: نفس الجملة في Label وButton، مرة بعد display() ومرة من غيرها.
+
+    الغرض: نعرف بأنهي طريقة كل widget بيرسم بيها العربي — بالصورة مش بالتخمين.
+    """
+    import time as _time
+
+    from .arabic import display as _display
+
+    textui.install()
+    samples = [
+        "٢. دوّر على ملف",
+        "● مش متجربة — دوس «افحص الآن»",
+        "التأكيد: قراءة الوقت (قراءة مباشرة)",
+    ]
+    root = tk.Tk()
+    root.geometry("900x520+0+0")
+    root.configure(bg=BG)
+    lines = []
+    for sample in samples:
+        for kind in ("label", "button"):
+            for mode in ("display", "raw"):
+                row = tk.Frame(root, bg=BG)
+                row.pack(fill="x", padx=10, pady=2)
+                tk.Label(row, text=f"{kind}/{mode}:", font=("Consolas", 9), bg=BG, fg=MUTED, width=16,
+                         anchor="w").pack(side="left")
+                if kind == "label":
+                    widget = tk.Label(row, font=FONT_CHAT, bg=PANEL, fg=FG, anchor="e", padx=6, pady=3)
+                else:
+                    widget = tk.Button(row, font=FONT_UI, bg=PANEL, fg=FG, relief="flat", padx=6, pady=3)
+                widget.pack(side="right", fill="x", expand=True)
+                value = _display(sample) if mode == "display" else sample
+                widget.tk.call(widget._w, "configure", "-text", value)
+                lines.append(f"{kind}/{mode}: orig={sample[:30]!r} shown_hex={value[:60].encode('unicode_escape').decode()}")
+    for _ in range(30):
+        root.update()
+        _time.sleep(0.03)
+    try:
+        from PIL import ImageGrab
+
+        ImageGrab.grab().save(png_path)
+        lines.append("probe_shot: ok")
+    except Exception as exc:  # noqa: BLE001
+        lines.append(f"probe_shot_failed: {type(exc).__name__}: {exc}")
+    root.destroy()
+    with open(report_path, "w", encoding="utf-8") as handle:
+        handle.write("\n".join(lines) + "\n")
+    return 0
 
 def launch() -> int:
     root = tk.Tk()
