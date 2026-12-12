@@ -709,7 +709,8 @@ class CapabilitiesDialog(tk.Toplevel):
         self.store = capabilities.CapabilityStore()
         self.title("فحص القدرات")
         self.configure(bg=BG)
-        self.geometry("760x720")
+        # ارتفاع مناسب لشاشات 768 (اللابتوبات الصغيرة) عشان زرار «انسخ اللوج» يبان
+        self.geometry("900x660")
         self.transient(app.root)
         self._q: queue.Queue = queue.Queue()
         self._running = False
@@ -903,7 +904,7 @@ def smoke(png_path: str, report_path: str) -> int:
         if isinstance(child, tk.Toplevel):
             child.destroy()
     dialog = CapabilitiesDialog(app)
-    dialog.geometry("900x730+0+0")
+    dialog.geometry("900x660+0+0")
     for _ in range(30):
         root.update()
         _time.sleep(0.05)
