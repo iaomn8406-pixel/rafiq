@@ -124,7 +124,7 @@ class SearchRoutineTests(unittest.TestCase):
             (Path(d) / "Notepad.lnk").write_text("x", encoding="utf-8")
             r = tools.execute("search_apps", {"query": "zzzz", "dirs": [d]})
             self.assertFalse(r["ok"])
-            self.assertIn("مفيش برنامج قريب", r["display"])
+            self.assertIn("مش لاقي حاجة قريبة", r["display"])
 
     def test_find_files(self):
         with tempfile.TemporaryDirectory() as d:

@@ -7,15 +7,18 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from typing import Callable
 
+from . import request as request_mod
 from . import tools
 from .llm import LLMClient, LLMError, image_message
+from .repeat import RepeatGuard
 
 SYSTEM_PROMPT = """أنت "رفيق"، مساعد على جهاز المستخدم (ويندوز). عربي مصري، بإيجاز.
 
-- نفّذ طلب المستخدم بالأدوات، بالترتيب، وكل الخطوات في رد واحد.
-- متقولش "تم" غير لما نتيجة الأداة تأكدت. لو النتيجة "مفيش تأكيد"، قول إنك نفّذت بس مش متأكد.
-- مش متأكد من اسم برنامج أو ملف؟ search_apps أو find_files الأول واختار الأقرب. لو مفيش: قول "مش لاقي" واقف.
-- الأداة رجعت خطأ؟ صلّحه (مسار أو اسم مختلف) قبل ما تعيد نفس المحاولة.
+- نفّذ الطلب بالأدوات، وكل خطواته في رد واحد.
+- "تم" بس لما نتيجة الأداة تأكدت. لو النتيجة "مش متأكد"، قول كده.
+- متأكدش من اسم برنامج أو ملف؟ search_apps أو find_files الأول. لو مفيش: قول "مش لاقي" واقف.
+- ممنوع أي كليك من غير هدف واضح (إحداثيات من read_screen). مش عارف الشاشة؟ read_screen الأول.
+- نفس الخطوة فشلت مرتين؟ قف وقول إيه اللي واقف قدامك.
 - بعد التنفيذ: سطر أو سطرين بالنتيجة.
 
 الأسماء التقنية بالإنجليزي."""
@@ -176,6 +179,7 @@ class Agent:
         self.on_status = on_status
         self.ask_confirm = ask_confirm  # محفوظ للتوافق بس؛ مش مستخدم (مفيش أي تأكيد من v0.3.1)
         self.on_partial = on_partial
+        self.guard = RepeatGuard(int(cfg.get("repeat_limit", 2) or 2))
         self.messages: list = [{"role": "system", "content": SYSTEM_PROMPT}]
         self.stop_event = threading.Event()
         self.tools_mode = "native"
@@ -220,6 +224,16 @@ class Agent:
         self._ok_displays = []
         self.model_calls = 0
         self._request = user_text
+        self.guard.reset()
+        parsed = self.parse(user_text)
+        if parsed is not None and parsed.needs_question():
+            # جزء من الجملة مش مفهوم: سؤال واحد بدل ما ننفذ نص الكلام
+            self.log.add("understand", {"text": user_text, "unclear": parsed.unclear}, "ok", "سألت سؤال واحد")
+            self.on_assistant(parsed.question())
+            self.on_status("مستني التوضيح.")
+            return
+        hint = self._hint(parsed)
+        self.messages[0] = {"role": "system", "content": self._system() + hint}
         self.messages.append({"role": "user", "content": user_text})
         client = LLMClient(self.cfg, diag=self.diag)
         max_steps = max(1, int(self.cfg.get("max_steps", 12)))
@@ -300,6 +314,30 @@ class Agent:
             )
         self.on_status("جاهز.")
 
+    def parse(self, user_text: str):
+        """يفهم الجملة كلها الأول (برنامج + فعل + عنصر + الجزء المش واضح)."""
+        if not bool(self.cfg.get("parse_request", True)):
+            return None
+        try:
+            return request_mod.parse(user_text, tools.app_names())
+        except Exception:  # noqa: BLE001 - الفهم مساعد، مش شرط للتنفيذ
+            return None
+
+    @staticmethod
+    def _hint(parsed) -> str:
+        if parsed is None or not parsed.found():
+            return ""
+        bits = []
+        if parsed.app:
+            bits.append(f"البرنامج: {parsed.app}")
+        if parsed.action:
+            bits.append(f"الفعل: {parsed.action}")
+        if parsed.item:
+            bits.append(f"العنصر: {parsed.item}")
+        if not bits:
+            return ""
+        return "\n\nفهم أولي للطلب (استخدمه كتأكيد، ومتنفذش حاجة غلط بسببه): " + " · ".join(bits)
+
     def _on_delta(self, text: str) -> None:
         self._partial += text
         if self.on_partial:
@@ -330,7 +368,7 @@ class Agent:
             parts.append("تم: " + " · ".join(verified[-3:]))
         if unverified:
             label = "ونفّذت كمان: " if verified else "اتنفذ: "
-            parts.append(label + " · ".join(unverified[-3:]) + " (مفيش تأكيد بصري على دي).")
+            parts.append(label + " · ".join(unverified[-3:]) + " — مش متأكد من دي (الأداة مقدرتش تتأكد من نتيجتها).")
         self.on_assistant("\n".join(parts) if parts else "مفيش حاجة اتأكدت.")
         self.on_status("جاهز.")
 
@@ -381,6 +419,15 @@ class Agent:
             if args is None:
                 self._reject(call, name, "معطيات الأداة مش JSON صالح.")
                 continue
+            sig = RepeatGuard.sig(name, args)
+            if self.guard.blocked(sig):
+                self._reject(
+                    call,
+                    name,
+                    f"الخطوة دي اتكررت {self.guard.limit} مرات وفشلت، فمش هكررها. "
+                    "قول للمستخدم إيه اللي واقف قدامه.",
+                )
+                continue
             # v0.3.1: مفيش أي تأكيد ولا موافقة
             runnable.append((call, name, args))
 
@@ -425,6 +472,11 @@ class Agent:
                 failures += 1
                 continue
             status = "ok" if result.get("ok") else "error"
+            sig = RepeatGuard.sig(name, args)
+            if result.get("ok"):
+                self.guard.ok(sig)
+            else:
+                self.guard.fail(sig)
             self._executed += 1
             if result.get("ok"):
                 self._last_ok = result.get("display", "") or self._last_ok

@@ -27,6 +27,8 @@ DEFAULTS = {
     "request_timeout": 120,
     "max_retries": 2,
     "retry_backoff": 1.2,
+    "parse_request": True,     # يفهم الجملة كلها الأول ويسأل سؤال واحد لو فيه جزء مش واضح
+    "repeat_limit": 2,         # نفس الخطوة مش بتتكرر أكتر من كده
     # الصوت
     "voice_engine": "windows",   # windows | api | off
     "voice_name": "",

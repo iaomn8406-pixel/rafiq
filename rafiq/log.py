@@ -37,6 +37,29 @@ class ActionLog:
         with self._lock:
             return list(self._items)
 
+    def recent(self, n: int = 80) -> List[dict]:
+        """آخر n حركة من ملفات السجل على القرص (مش بس الجلسة الحالية)."""
+        rows: List[dict] = []
+        try:
+            files = sorted(config.LOG_DIR.glob("actions-*.jsonl"))
+        except Exception:
+            files = []
+        for path in files[-7:]:
+            try:
+                for line in path.read_text(encoding="utf-8").splitlines():
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        rows.append(json.loads(line))
+                    except json.JSONDecodeError:
+                        continue
+            except Exception:
+                continue
+        if not rows:
+            return self.items()[-n:]
+        return rows[-n:]
+
     def clear(self) -> None:
         with self._lock:
             self._items.clear()

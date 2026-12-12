@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+import difflib
 import json
 import os
 import re
@@ -14,7 +15,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List
 
-from . import config
+from . import config, verify
+from .request import bare as _bare, norm as _norm
 
 # الأدوات اللي لازم تأكيد صريح قبل التنفيذ
 DANGEROUS = {"delete_file", "run_shell", "shutdown"}
@@ -23,7 +25,10 @@ DANGEROUS = {"delete_file", "run_shell", "shutdown"}
 SEND_TOOLS: set = set()
 
 # أدوات قراءة بس: ينفع تتنفذ مع بعض في نفس الدورة من غير ترتيب
-READONLY = {"system_info", "read_file", "list_files", "clipboard_get", "search_apps", "find_files"}
+READONLY = {
+    "system_info", "read_file", "list_files", "clipboard_get", "search_apps", "find_files",
+    "read_screen",
+}
 
 MAX_FILE_CHARS = 200_000
 MAX_OUTPUT_CHARS = 8_000
@@ -82,11 +87,27 @@ def open_app(name: str) -> dict:
             subprocess.Popen([name])
     except FileNotFoundError as exc:
         raise ToolError(f"مش لاقي برنامج بالاسم ده: {name}") from exc
-    opened = _wait_for_new_window(before, timeout=3.0)
-    if opened:
-        return _ok(name, f"فتحت البرنامج: {name} (اتأكدت إن نافذة جديدة ظهرت)", verified=True)
+    window = verify.find_window(name, timeout=4.0)
+    if window is None:
+        window = _new_window(before, timeout=1.5)
+    if window:
+        title = window[1] if isinstance(window, tuple) else str(window)
+        return _ok(name, f"فتحت {name} — النافذة اللي ظهرت: «{title}» ✓", verified=True)
     note = " (اتبعت الأمر بس مش متأكد إن النافذة فتحت)" if _is_windows() else " (مفيش تأكيد بصري على النظام ده)"
-    return _ok(name, f"أرسلت أمر فتح {name}{note}", verified=False)
+    return _ok(name, f"أرسلت أمر فتح {name}{note} — مش متأكد", verified=False)
+
+
+def _new_window(before, timeout: float = 1.5):
+    """أول نافذة ظهرت بعد الأمر (مش موجودة في القايمة اللي قبل)."""
+    old = {title for _hwnd, title in (before or [])}
+    deadline = time.time() + float(timeout)
+    while True:
+        for hwnd, title in verify.window_titles():
+            if title not in old:
+                return hwnd, title
+        if time.time() >= deadline:
+            return None
+        time.sleep(0.1)
 
 
 def open_url(url: str) -> dict:
@@ -110,6 +131,8 @@ def type_text(text: str) -> dict:
     if not text:
         raise ToolError("النص فاضي.")
     pyautogui = _pyautogui()
+    field_before = verify.focused_text()
+    shot_before = verify.screen_signature()
     if all(ord(ch) < 128 for ch in text):
         pyautogui.write(text, interval=0.01)
     else:
@@ -122,13 +145,25 @@ def type_text(text: str) -> dict:
             old = ""
         pc.copy(text)
         pyautogui.hotkey("ctrl", "v")
-        time.sleep(0.3)
+        time.sleep(0.35)
         if old:
             try:
                 pc.copy(old)
             except Exception:
                 pass
-    return _ok(len(text), f"كتبت {len(text)} حرف في المكان النشط (مش متأكد إن النص ظهر — دي حركة كيبورد).", verified=False)
+    # التأكيد: نص خانة الكتابة اتغير، أو الشاشة نفسها اتغيرت
+    probe = text[:24] if len(text) > 24 else text
+    deadline = time.time() + 1.2
+    while True:
+        field_after = verify.focused_text()
+        if field_after is not None and verify.text_contains(field_after, probe) and field_after != field_before:
+            return _ok(len(text), f"كتبت {len(text)} حرف، والنص ظاهر في خانة الكتابة ✓", verified=True)
+        if time.time() >= deadline:
+            break
+        time.sleep(0.15)
+    if verify.changed(shot_before, verify.screen_signature()):
+        return _ok(len(text), f"كتبت {len(text)} حرف والشاشة اتغيرت ✓", verified=True)
+    return _ok(len(text), f"بعتت {len(text)} حرف كضغطات كيبورد، بس مش متأكد إن النص ظهر.", verified=False)
 
 
 def press_keys(keys: str) -> dict:
@@ -151,14 +186,23 @@ def move_mouse(x: int, y: int, duration: float = 0.2) -> dict:
 
 
 def click(x: int | None = None, y: int | None = None, button: str = "left", double: bool = False) -> dict:
+    """كليك بهدف واضح بس: لازم إحداثيات من صورة الشاشة. ممنوع كليك أعمى."""
+    if x is None or y is None:
+        raise ToolError(
+            "ممنوع كليك من غير هدف واضح: محتاج إحداثيات (x, y) من صورة الشاشة، "
+            "أو استخدم press_keys / type_text. مفيش دوس عشوائي."
+        )
     pyautogui = _pyautogui()
-    if x is not None and y is not None:
-        pyautogui.moveTo(int(x), int(y), duration=0.15)
+    shot_before = verify.screen_signature()
+    pyautogui.moveTo(int(x), int(y), duration=0.15)
     clicks = 2 if double else 1
     pyautogui.click(button=str(button or "left"), clicks=clicks, interval=0.08)
-    where = f"عند ({int(x)}, {int(y)})" if x is not None and y is not None else "في مكان الماوس الحالي"
     kind = "دبل كليك" if double else "كليك"
-    return _ok(True, f"{kind} بالزر {button} {where} (مفيش تأكيد إن اللي تحته اتنفذ).", verified=False)
+    where = f"عند ({int(x)}, {int(y)})"
+    time.sleep(0.25)
+    if verify.changed(shot_before, verify.screen_signature()):
+        return _ok(True, f"{kind} {where} والشاشة اتغيرت ✓", verified=True)
+    return _ok(True, f"{kind} {where}، بس الشاشة متغيرتش — مش متأكد إن اللي تحته اتنفذ.", verified=False)
 
 
 def screenshot() -> dict:
@@ -175,6 +219,28 @@ def screenshot() -> dict:
     except Exception:
         data_url = ""
     return _ok(str(path), f"صورت الشاشة وحفظتها في: {path}", image=data_url or None)
+
+
+def read_screen() -> dict:
+    """يقرا الشاشة: النوافذ المفتوحة والنافذة اللي قدام المستخدم + صورة الشاشة."""
+    windows = [title for _hwnd, title in verify.window_titles()]
+    active = verify.active_window()
+    data = {
+        "windows": len(windows),
+        "titles": windows[:40],
+        "active": active[1] if active else "",
+    }
+    display = f"قرأت الشاشة: {len(windows)} نافذة مفتوحة"
+    if active:
+        display += f"، وقدامك «{active[1]}»"
+    image = None
+    try:
+        shot = screenshot()
+        image = shot.get("image")
+        data["shot"] = shot.get("result", "")
+    except Exception:
+        pass
+    return _ok(data, display + ".", image=image, verified=bool(windows))
 
 
 def read_file(path: str) -> dict:
@@ -358,27 +424,62 @@ def wait(seconds: float) -> dict:
 
 
 APP_ALIASES = {
+    # عربي ← أسماء البرامج الحقيقية (بمرادفات كتير زي ما الناس بتكتبها)
+    "متصفح": ("google chrome", "microsoft edge", "firefox", "chrome"),
+    "نت": ("google chrome", "microsoft edge"),
+    "كروم": ("google chrome", "chrome"),
+    "فايرفوكس": ("firefox",),
+    "ايدج": ("microsoft edge", "edge"),
+    "مفكرة": ("notepad",),
+    "نوتباد": ("notepad",),
+    "وورد": ("microsoft word", "winword", "word"),
+    "اكسل": ("microsoft excel", "excel"),
+    "بوربوينت": ("microsoft powerpoint", "powerpoint"),
+    "حاسبة": ("calculator", "calc"),
+    "الة حاسبة": ("calculator", "calc"),
+    "الالة الحاسبة": ("calculator", "calc"),
+    "رسام": ("paint", "mspaint"),
+    "ملفات": ("file explorer", "explorer"),
+    "مستكشف الملفات": ("file explorer", "explorer"),
+    "اعدادات": ("settings", "إعدادات"),
+    "الاعدادات": ("settings",),
+    "كاميرا": ("camera",),
+    "صور": ("photos",),
+    "كود": ("visual studio code", "code"),
+    "تيرمنال": ("terminal", "windows terminal"),
+    "طرفية": ("terminal", "windows terminal"),
+    "سطر الاوامر": ("cmd", "command prompt"),
+    "مدير المهام": ("task manager", "taskmgr"),
+    "يوتيوب": ("youtube",),
+    "تليجرام": ("telegram",),
+    "واتساب": ("whatsapp",),
+    "سبوتيفاي": ("spotify",),
+    "ديسكورد": ("discord",),
+    "اوتلوك": ("outlook",),
+    "البريد": ("outlook", "mail"),
+    # إنجليزي مختصر ← الاسم الكامل
     "chrome": ("google chrome", "chrome"),
     "google": ("google chrome",),
-    "متصفح": ("google chrome", "microsoft edge", "firefox"),
-    "نت": ("google chrome",),
     "calc": ("calculator",),
-    "الة حاسبة": ("calculator",),
     "notepad": ("notepad",),
-    "مفكرة": ("notepad",),
-    "word": ("microsoft word",),
+    "word": ("microsoft word", "winword"),
     "excel": ("microsoft excel",),
     "powerpoint": ("microsoft powerpoint",),
     "vscode": ("visual studio code",),
+    "vs code": ("visual studio code",),
     "code": ("visual studio code",),
     "explorer": ("file explorer",),
-    "ملفات": ("file explorer",),
+    "files": ("file explorer",),
     "settings": ("settings",),
-    "اعدادات": ("settings",),
-    "كاميرا": ("camera",),
-    "حاسبة": ("calculator",),
-    "رسام": ("paint",),
-    "paint": ("paint",),
+    "camera": ("camera",),
+    "paint": ("paint", "mspaint"),
+    "terminal": ("terminal", "windows terminal"),
+    "cmd": ("cmd", "command prompt"),
+    "edge": ("microsoft edge",),
+    "firefox": ("firefox",),
+    "vlc": ("vlc",),
+    "7zip": ("7-zip", "7zip"),
+    "winrar": ("winrar",),
 }
 
 
@@ -396,29 +497,55 @@ def _start_menu_dirs() -> list:
 
 
 def _tokens(text: str) -> list:
-    return [t for t in re.split(r"[\s_\-.,()]+", (text or "").lower()) if t]
+    return [t for t in re.split(r"[\s_\-.,()]+", _norm(text)) if t]
 
 
 def _score(query: str, name: str) -> int:
-    q = (query or "").strip().lower()
-    n = (name or "").strip().lower()
+    """درجة قرب اسم البرنامج/الملف من كلام المستخدم (بمرادفات عربي + إنجليزي)."""
+    q = _norm(query)
+    n = _norm(name)
     if not q or not n:
         return 0
-    if q == n:
+    if q == n or _bare(q) == _bare(n):
         return 100
-    if n.startswith(q):
+    if n.startswith(q) or _bare(n).startswith(_bare(q)):
         return 80
     if q in n:
         return 60
-    qt, nt = _tokens(q), _tokens(n)
-    hits = len(set(qt) & set(nt))
+    qt, nt = set(_tokens(q)), set(_tokens(n))
+    hits = len(qt & nt)
     if hits:
         return 40 + min(hits, 3) * 5
-    # كلمات قريبة (المستخدم بيكتب بالعربي أو بشكل مختصر)
     for alias_key, aliases in APP_ALIASES.items():
-        if alias_key in q and any(a in n for a in aliases):
+        key = _norm(alias_key)
+        if not key or key not in q:
+            continue
+        if any(_norm(a) and _norm(a) in n for a in aliases):
             return 70
     return 0
+
+
+def nearest(query: str, names, limit: int = 3) -> list:
+    """أقرب الأسماء الموجودة لما المستخدم طلبه — عشان نقول «أقرب اللي موجود»."""
+    pool = [str(x) for x in names if str(x or "").strip()]
+    if not pool:
+        return []
+    q = _norm(query)
+    scored = []
+    for name in pool:
+        ratio = difflib.SequenceMatcher(None, q, _norm(name)).ratio()
+        if ratio > 0.35:
+            scored.append((ratio, name))
+    if not scored:
+        scored = [(difflib.SequenceMatcher(None, q, _norm(nm)).ratio(), nm) for nm in pool]
+    scored.sort(key=lambda pair: -pair[0])
+    out = []
+    for _ratio, name in scored:
+        if name not in out:
+            out.append(name)
+        if len(out) >= limit:
+            break
+    return out
 
 
 _APP_INDEX: list | None = None
@@ -441,6 +568,21 @@ def build_app_index(force: bool = False) -> list:
                     break
         _APP_INDEX = index
         return index
+
+
+def app_names(limit: int = 800) -> list:
+    """أسماء البرامج المتاحة على الجهاز (للفهم قبل التنفيذ)."""
+    try:
+        entries = build_app_index()
+    except Exception:
+        return []
+    names = []
+    for name, _path in entries:
+        if name and name not in names:
+            names.append(name)
+        if len(names) >= limit:
+            break
+    return names
 
 
 def warm_app_index() -> None:
@@ -503,7 +645,12 @@ def search_apps(query: str, dirs: list | None = None, limit: int = 10) -> dict:
         if score and (name not in found or score > found[name][0]):
             found[name] = (score, path)
     if not found:
-        raise ToolError(f"مفيش برنامج قريب من «{query}» في قائمة ابدأ.")
+        close = nearest(query, [name for name, _path in entries])
+        if close:
+            raise ToolError(
+                f"مش لاقي حاجة قريبة من «{query}»، أقرب اللي موجود: " + "، ".join(close)
+            )
+        raise ToolError(f"مش لاقي حاجة قريبة من «{query}»، وقائمة ابدأ نفسها فاضية.")
     ranked = sorted(found.items(), key=lambda kv: -kv[1][0])[: int(limit)]
     rows = [{"name": name, "score": score, "path": path} for name, (score, path) in ranked]
     best = rows[0]["name"]
@@ -541,7 +688,22 @@ def find_files(query: str, root: str | None = None, limit: int = 20, max_seconds
         if time.time() - started > float(max_seconds):
             break
     if not found:
-        raise ToolError(f"مفيش ملف اسمه قريب من «{query}» في المجلدات اللي دوّرت فيها.")
+        seen = []
+        for base in roots:
+            try:
+                for child in base.iterdir():
+                    if child.name not in seen:
+                        seen.append(child.name)
+            except OSError:
+                continue
+            if len(seen) > 200:
+                break
+        close = nearest(query, seen)
+        if close:
+            raise ToolError(
+                f"مش لاقي حاجة قريبة من «{query}»، أقرب اللي موجود: " + "، ".join(close)
+            )
+        raise ToolError(f"مش لاقي حاجة قريبة من «{query}»، والمجلدات اللي دوّرت فيها فاضية.")
     ranked = sorted(found.items(), key=lambda kv: -kv[1][0])[: int(limit)]
     rows = [{"name": name, "score": score, "path": path} for name, (score, path) in ranked]
     return _ok(rows, f"أقرب ملف لـ«{query}»: {rows[0]['name']} (وفي {len(rows)} نتيجة).")
@@ -573,6 +735,7 @@ IMPL = {
     "move_mouse": move_mouse,
     "click": click,
     "screenshot": screenshot,
+    "read_screen": read_screen,
     "read_file": read_file,
     "write_file": write_file,
     "list_files": list_files,
@@ -629,6 +792,12 @@ SPECS: List[dict] = [
         [],
     ),
     _spec("screenshot", "يصوّر الشاشة ويرجعها للموديل لو الموديل بيشوف صور.", {}, []),
+    _spec(
+        "read_screen",
+        "يقرا الشاشة: النوافذ المفتوحة والنافذة اللي قدام المستخدم + صورة الشاشة. استخدمه قبل أي دوس.",
+        {},
+        [],
+    ),
     _spec("read_file", "يقرأ محتوى ملف نصي من مسار على الجهاز.", {"path": S}, ["path"]),
     _spec(
         "write_file",

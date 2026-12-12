@@ -7,7 +7,7 @@ import tkinter as tk
 from datetime import datetime
 from tkinter import messagebox, ttk
 
-from . import config, providers, tools, voice as voice_mod
+from . import capabilities, config, providers, tools, voice as voice_mod
 from .arabic import shape
 from .clipboard import attach_paste, paste_into, sanitize_value
 from .agent import Agent
@@ -37,7 +37,7 @@ def _is_problem(note: str) -> bool:
 
 
 class RafiqApp:
-    def __init__(self, root: tk.Tk) -> None:
+    def __init__(self, root: tk.Tk, first_run_check: bool = True) -> None:
         self.root = root
         self.cfg = config.load()
         self.log = ActionLog()
@@ -71,6 +71,7 @@ class RafiqApp:
         self.btn_stop.pack(side="left", padx=4)
         self.btn_mute = self._button(btns, "الصوت", self.toggle_mute, PANEL)
         self.btn_mute.pack(side="left", padx=4)
+        self._button(btns, "فحص القدرات", self.open_caps, PANEL, width=14).pack(side="left", padx=4)
         self._button(btns, "مسح المحادثة", self.clear_chat, PANEL).pack(side="left", padx=4)
         self._button(btns, "الإعدادات", self.open_settings, ACCENT).pack(side="left", padx=4)
 
@@ -273,6 +274,15 @@ class RafiqApp:
 
     def open_diag(self) -> None:
         DiagDialog(self)
+
+    def open_caps(self) -> None:
+        CapabilitiesDialog(self)
+
+    def run_prompt(self, prompt: str) -> None:
+        """سيناريو جاهز من شاشة القدرات: بيتملا في الخانة ويتنفذ زي أي طلب."""
+        self.entry.delete(0, "end")
+        self.entry.insert(0, prompt)
+        self.send()
 
 
 class DiagDialog(tk.Toplevel):
@@ -481,6 +491,7 @@ class SettingsDialog(tk.Toplevel):
 
         foot = tk.Frame(self, bg=BG)
         foot.pack(side="bottom", fill="x", padx=16, pady=12)
+        self.app._button(foot, "فحص القدرات", self.app.open_caps, PANEL, width=14).pack(side="left", padx=(0, 8))
         self.app._button(foot, "سجل التشخيص", self.app.open_diag, PANEL, width=14).pack(side="left")
         self.app._button(foot, "حفظ", self.save, OK_C, width=12).pack(side="right")
         self.app._button(foot, "إلغاء", self.destroy, PANEL, width=12).pack(side="right", padx=8)
@@ -679,6 +690,242 @@ class SettingsDialog(tk.Toplevel):
         self.app._refresh_header()
         self.app._set_status("الإعدادات اتحفظت.")
         self.destroy()
+
+
+class CapabilitiesDialog(tk.Toplevel):
+    """شاشة «فحص القدرات»: كل أداة، طريقة تأكيدها، آخر نتيجة، فحص ذاتي، وسيناريوهات."""
+
+    SCENARIOS = (
+        ("١. افتح برنامج واكتب فيه", "افتح المفكرة واكتب فيه: تجربة رفيق"),
+        ("٢. دوّر على ملف", "دور على ملف اسمه تقرير في التنزيلات"),
+        ("٣. شغّل لينك", "شغل لينك https://example.com"),
+        ("٤. اقرا الشاشة", "اقرا الشاشة وقولي إيه اللي مفتوح"),
+        ("٥. اكتب في النافذة النشطة", "اكتب في النافذة النشطة: تجربة رفيق"),
+    )
+
+    def __init__(self, app: RafiqApp) -> None:
+        super().__init__(app.root)
+        self.app = app
+        self.store = capabilities.CapabilityStore()
+        self.title("فحص القدرات")
+        self.configure(bg=BG)
+        self.geometry("760x720")
+        self.transient(app.root)
+        self._q: queue.Queue = queue.Queue()
+        self._running = False
+
+        tk.Label(self, text=shape("فحص القدرات"), font=FONT_TITLE, bg=BG, fg=FG, anchor="e").pack(
+            fill="x", padx=16, pady=(12, 2)
+        )
+        tk.Label(
+            self,
+            text=shape("كل أداة، طريقة تأكيد نتيجتها، وآخر نتيجة. «مش متجربة» يعني محتاجة تجربة حقيقية على شاشتك."),
+            font=FONT_UI, bg=BG, fg=MUTED, anchor="e", justify="right", wraplength=700,
+        ).pack(fill="x", padx=16)
+
+        top = tk.Frame(self, bg=BG)
+        top.pack(fill="x", padx=16, pady=8)
+        self.run_btn = app._button(top, "افحص الآن", self.run_self_check, ACCENT, width=14)
+        self.run_btn.pack(side="right")
+        self.summary = tk.Label(top, text="", font=FONT_UI, bg=BG, fg=FG, anchor="e", justify="right")
+        self.summary.pack(side="right", padx=10, fill="x", expand=True)
+
+        wrap = tk.Frame(self, bg=BG)
+        wrap.pack(fill="both", expand=True, padx=16, pady=4)
+        self.text = tk.Text(
+            wrap, wrap="word", bg=PANEL, fg=FG, font=("Segoe UI", 10), relief="flat",
+            padx=12, pady=10, spacing3=4, height=18,
+        )
+        sb = ttk.Scrollbar(wrap, command=self.text.yview)
+        self.text.configure(yscrollcommand=sb.set, state="disabled")
+        sb.pack(side="left", fill="y")
+        self.text.pack(side="right", fill="both", expand=True)
+        self.text.tag_configure("name", foreground=FG, font=("Segoe UI", 10, "bold"), justify="right")
+        self.text.tag_configure("how", foreground=MUTED, justify="right")
+        self.text.tag_configure("ok", foreground=OK_C, justify="right")
+        self.text.tag_configure("err", foreground=ERR_C, justify="right")
+        self.text.tag_configure("idle", foreground=MUTED, justify="right")
+        self.text.tag_configure("head", foreground=FG, font=("Segoe UI", 11, "bold"), justify="right")
+
+        scen = tk.Frame(self, bg=BG)
+        scen.pack(fill="x", padx=16, pady=(6, 0))
+        tk.Label(scen, text=shape("سيناريوهات جاهزة"), font=("Segoe UI", 11, "bold"), bg=BG, fg=FG, anchor="e").pack(
+            fill="x"
+        )
+        grid = tk.Frame(scen, bg=BG)
+        grid.pack(fill="x", pady=4)
+        for label, prompt in self.SCENARIOS:
+            btn = tk.Button(
+                grid, text=shape(label), command=lambda p=prompt: self._run_scenario(p),
+                bg=PANEL, fg=FG, font=FONT_UI, relief="flat", padx=8, pady=4, cursor="hand2",
+                activebackground=ACCENT, activeforeground="white", anchor="e", justify="right",
+            )
+            btn.pack(fill="x", pady=2)
+
+        foot = tk.Frame(self, bg=BG)
+        foot.pack(side="bottom", fill="x", padx=16, pady=10)
+        app._button(foot, "انسخ اللوج", self.copy_log, OK_C, width=14).pack(side="right")
+        app._button(foot, "تحديث", self.refresh, PANEL, width=10).pack(side="right", padx=8)
+        app._button(foot, "إغلاق", self.destroy, PANEL, width=10).pack(side="left")
+        self.note = tk.Label(self, text="", font=FONT_UI, bg=BG, fg=MUTED, anchor="e")
+        self.note.pack(side="bottom", fill="x", padx=16)
+
+        self.refresh()
+        self.after(150, self._pump)
+
+    # ------------------------------ العرض ------------------------------
+    def refresh(self) -> None:
+        caps = capabilities.all_caps()
+        ok = fail = untested = 0
+        self.text.configure(state="normal")
+        self.text.delete("1.0", "end")
+        for cap in caps:
+            entry = self.store.get(cap.id)
+            if not entry:
+                untested += 1
+                tag = "idle"
+            elif entry.get("ok"):
+                ok += 1
+                tag = "ok"
+            else:
+                fail += 1
+                tag = "err"
+            self.text.insert("end", shape(cap.label) + "\n", "name")
+            self.text.insert("end", shape("التأكيد: " + cap.how) + "\n", "how")
+            self.text.insert("end", shape(self.store.line_ar(entry, cap.kind)) + "\n", tag)
+        self.text.configure(state="disabled")
+        self.summary.config(
+            text=shape(
+                f"نجحت {ok} · فشلت {fail} · مش متجربة {untested} (إجمالي {len(caps)} قدرة)"
+            )
+        )
+
+    # ------------------------------ الفحص ------------------------------
+    def run_self_check(self) -> None:
+        if self._running:
+            return
+        self._running = True
+        self.run_btn.config(state="disabled")
+        self.summary.config(text=shape("بيفحص… (بيفتح المفكرة ويكتب فيها ويقفلها)"))
+        self.note.config(text="")
+        cfg = dict(self.app.cfg)
+
+        def progress(cap_id: str, ok: bool, ms: int, err: str) -> None:
+            self._q.put(("item", cap_id, ok, ms, err))
+
+        def work() -> None:
+            try:
+                ok_count, fail_count = capabilities.run_self_check(cfg, self.store, progress)
+                self._q.put(("done", ok_count, fail_count, ""))
+            except Exception as exc:  # noqa: BLE001
+                self._q.put(("done", 0, 0, str(exc)))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _pump(self) -> None:
+        try:
+            while True:
+                item = self._q.get_nowait()
+                if item[0] == "item":
+                    self.refresh()
+                elif item[0] == "done":
+                    self._running = False
+                    self.run_btn.config(state="normal")
+                    self.refresh()
+                    if item[3]:
+                        self.note.config(text=shape(f"الفحص وقع: {item[3]}"), fg=ERR_C)
+                    else:
+                        self.note.config(
+                            text=shape(f"خلص الفحص: نجح {item[1]} وفشل {item[2]}."), fg=MUTED
+                        )
+        except queue.Empty:
+            pass
+        try:
+            if self.winfo_exists():
+                self.after(150, self._pump)
+        except Exception:
+            pass
+
+    def _run_scenario(self, prompt: str) -> None:
+        self.app.run_prompt(prompt)
+        self.app.root.lift()
+        self.app._set_status("شغّلت السيناريو: " + prompt)
+
+    # ------------------------------ اللوج ------------------------------
+    def log_text(self) -> str:
+        lines = ["== قدرات رفيق =="]
+        for cap in capabilities.all_caps():
+            entry = self.store.get(cap.id)
+            status = self.store.status_ar(entry)
+            if entry and not entry.get("ok"):
+                status += f" ({entry.get('err', '')})"
+            lines.append(f"- {cap.label}: {status}")
+        lines.append("")
+        lines.append("== آخر ٨٠ حركة ==")
+        for row in self.app.log.recent(80):
+            lines.append(
+                f"{row.get('time', '')} {row.get('status', '')} {row.get('tool', '')}: "
+                f"{str(row.get('detail', '')).replace(chr(10), ' ')[:160]}"
+            )
+        lines.append("")
+        lines.append("== تشخيص الموديل ==")
+        for row in self.app.diag.tail():
+            lines.append(
+                f"{row.get('time', '')} | {row.get('model', '')} | {row.get('status')} | "
+                f"{row.get('kind', '')} | {row.get('snippet', '')}"
+            )
+        return "\n".join(lines)
+
+    def copy_log(self) -> None:
+        text = self.log_text()
+        try:
+            self.clipboard_clear()
+            self.clipboard_append(text)
+            self.note.config(text=shape(f"اللوج اتنسخ ({len(text)} حرف) — ابعته لمحمد."), fg=OK_C)
+        except Exception as exc:  # noqa: BLE001
+            self.note.config(text=shape(f"مش قادر أنسخ: {exc}"), fg=ERR_C)
+
+
+def smoke(png_path: str, report_path: str) -> int:
+    """فحص واجهة بدون تفاعل: يبني الشاشة، يفتح «فحص القدرات»، ويصوّرها (بيتشغل في الـCI)."""
+    import time as _time
+
+    lines: list = []
+    ok = True
+    root = tk.Tk()
+    root.geometry("980x720+0+0")
+    app = RafiqApp(root, first_run_check=False)
+    dialog = CapabilitiesDialog(app)
+    dialog.geometry("780x730+10+0")
+    for _ in range(30):
+        root.update()
+        _time.sleep(0.05)
+    try:
+        from PIL import ImageGrab
+
+        shot = ImageGrab.grab()
+        shot.save(png_path)
+        lines.append(f"screen: {shot.size[0]}x{shot.size[1]}")
+    except Exception as exc:  # noqa: BLE001
+        ok = False
+        lines.append(f"screenshot_failed: {type(exc).__name__}: {exc}")
+    rows = len(capabilities.all_caps())
+    lines.append(f"caps_rows: {rows}")
+    lines.append(f"dialog_size: {dialog.winfo_width()}x{dialog.winfo_height()}")
+    lines.append(f"scenarios: {len(dialog.SCENARIOS)}")
+    lines.append(f"summary: {dialog.summary.cget('text')}")
+    lines.append(f"rows_rendered: {dialog.text.index('end-1c')}")
+    lines.append(f"log_chars: {len(dialog.log_text())}")
+    try:
+        dialog.destroy()
+        root.update()
+        root.destroy()
+    except Exception:
+        pass
+    lines.append(f"ui_smoke: {'ok' if ok and rows >= 20 else 'broken'}")
+    with open(report_path, "w", encoding="utf-8") as handle:
+        handle.write("\n".join(lines) + "\n")
+    return 0 if ok else 1
 
 
 def launch() -> int:
