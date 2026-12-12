@@ -1,7 +1,7 @@
 """اختبارات v0.3.3: تشكيل العربي والترتيب البصري، واللصق في خانات الإدخال."""
 import unittest
 
-from rafiq.arabic import LIGATURES, FORMS, reshape, shape, visual_line
+from rafiq.arabic import LIGATURES, FORMS, reshape, shape, visual, visual_line
 from rafiq.clipboard import attach_paste, paste_into, sanitize_value
 
 
@@ -69,19 +69,20 @@ class ArabicShapeTests(unittest.TestCase):
         self.assertEqual(reshape("لا"), LIGATURES[("ل", "ا")]["isolated"])
 
     def test_latin_is_untouched(self):
+        self.assertEqual(visual("Hello 123"), "Hello 123")
         self.assertEqual(shape("Hello 123"), "Hello 123")
 
     def test_arabic_is_reversed_for_visual_order(self):
-        shaped = shape("سلام")
+        shaped = visual(reshape("سلام"))
         self.assertEqual(shaped, "".join(reversed(reshape("سلام"))))
 
     def test_mixed_line_keeps_latin_order(self):
-        out = shape("افتح Chrome")
+        out = visual(reshape("افتح Chrome"))
         self.assertTrue(out.strip().startswith("Chrome"))
         self.assertIn("ﺢﺘﻓﺍ", out)
 
     def test_multi_line_is_shaped_per_line(self):
-        out = shape("سلام\nعليكم")
+        out = visual(reshape("سلام\nعليكم"))
         self.assertEqual(len(out.split("\n")), 2)
 
     def test_empty_text(self):

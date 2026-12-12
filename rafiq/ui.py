@@ -54,9 +54,8 @@ class RafiqApp:
         root.configure(bg=BG)
         self._build()
         root.after(80, self._pump)
-        root.update_idletasks()
-        # مرة واحدة: الـwidget بيرتب العربي بنفسه ولا لأ؟ عشان منعملش ترتيب مزدوج
-        self.reorders = arabic_mod.probe_widget_reorders(self.chat)
+        # الترتيب على الشاشة مسؤولية ويندوز؛ إحنا بنشكّل بس (شوف arabic.display)
+        self.reorders = arabic_mod.widget_reorders()
         if first_run_check and not config.is_configured(self.cfg):
             root.after(250, lambda: self.open_settings(first_run=True))
 

@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from rafiq import agent as agent_mod, capabilities, config, tools, verify  # noqa: E402
 from rafiq import arabic as arabic_mod  # noqa: E402
-from rafiq.arabic import base_is_rtl, reshape, shape  # noqa: E402
+from rafiq.arabic import base_is_rtl, reshape, shape, visual  # noqa: E402
 from rafiq.log import ActionLog  # noqa: E402
 from rafiq.repeat import RepeatGuard  # noqa: E402
 from rafiq.request import OPEN, PLAY, READ, SEARCH, TYPE, URL, looks_like_question, parse  # noqa: E402
@@ -83,8 +83,8 @@ class ArabicLineDirectionTests(unittest.TestCase):
     """السطر اللي بيبدأ برمز أو رقم لازم يتقلب كله، مش كلمة كلمة."""
 
     def test_bullet_line_keeps_word_order(self):
-        plain = shape("مش متجربة — دوس افحص الان")
-        dotted = shape("● مش متجربة — دوس افحص الان")
+        plain = visual(reshape("مش متجربة — دوس افحص الان"))
+        dotted = visual(reshape("● مش متجربة — دوس افحص الان"))
         self.assertTrue(dotted.rstrip().endswith("●"), "النقطة لازم تروح آخر السطر (يمين)")
         self.assertIn(plain.rstrip(), dotted, "نفس ترتيب الكلمات زي السطر من غير النقطة")
 
@@ -94,8 +94,8 @@ class ArabicLineDirectionTests(unittest.TestCase):
         self.assertTrue(base_is_rtl("نجحت 3 · فشلت 0"))
 
     def test_pure_arabic_and_latin_unchanged(self):
-        self.assertEqual(shape("معلومات الجهاز"), "ﺯﺎﻬﺠﻟﺍ ﺕﺎﻣﻮﻠﻌﻣ")
-        self.assertEqual(shape("Open Chrome"), "Open Chrome")
+        self.assertEqual(visual(reshape("معلومات الجهاز")), "ﺯﺎﻬﺠﻟﺍ ﺕﺎﻣﻮﻠﻌﻣ")
+        self.assertEqual(visual("Open Chrome"), "Open Chrome")
 
 
 class DisplayMatchesOriginalTests(unittest.TestCase):
@@ -106,35 +106,39 @@ class DisplayMatchesOriginalTests(unittest.TestCase):
     def tearDown(self):
         arabic_mod.set_widget_reorders(False)
 
-    def test_widget_mode_sends_logical_text_with_joined_letters(self):
-        arabic_mod.set_widget_reorders(True)
+    def test_display_is_joined_letters_in_logical_order(self):
         for text in self.SAMPLES:
             with self.subTest(text=text):
-                self.assertEqual(shape(text), reshape(text), "الـwidget بيرتب، فإحنا بنشكّل بس")
+                self.assertEqual(shape(text), reshape(text), "إحنا بنشكّل بس؛ الترتيب لويندوز")
 
-    def test_manual_mode_display_reads_back_as_original(self):
-        arabic_mod.set_widget_reorders(False)
+    def test_letters_of_displayed_text_match_the_original(self):
+        """الحروف نفسها بنفس الترتيب المنطقي — مش بس النص موجود."""
         for text in self.SAMPLES:
+            with self.subTest(text=text):
+                import unicodedata
+
+                def letters(value):
+                    return [c for c in unicodedata.normalize("NFKC", value)
+                            if "\u0600" <= c <= "\u06ff" or c.isalpha()]
+
+                self.assertEqual(letters(shape(text)), letters(text))
+
+    def test_display_is_idempotent(self):
+        for text in self.SAMPLES:
+            with self.subTest(text=text):
+                once = shape(text)
+                self.assertEqual(shape(once), once, "لو النص عدى على الدالة مرتين ميتغيرش")
+
+    def test_capability_line_and_scenario_label(self):
+        """سطر قدرة كامل (أقواس ونقطتين) وليبل سيناريو (رقم ونقطة) — الحروف زي الأصل."""
+        cap_line = "التأكيد: قراءة الوقت والبطارية والمساحة (قراءة مباشرة)"
+        scenario = "١. افتح برنامج واكتب فيه"
+        status = "● مش متجربة — دوس «افحص الآن»"
+        for text in (cap_line, scenario, status):
             with self.subTest(text=text):
                 shown = shape(text)
-                # المسافات حوالين الرموز بتتحرك مع الترتيب، فبنقارن الحروف نفسها
-                self.assertEqual("".join(reversed(shown)).replace(" ", ""), reshape(text).replace(" ", ""),
-                                 "قراءة السطر من اليمين للشمال لازم ترجع النص الأصلي")
-                self.assertNotEqual(shown, reshape(text), "لازم يكون مرتب بصريًا")
-
-    def test_probe_defaults_to_manual_without_a_widget(self):
-        class Broken:
-            def delete(self, *a):
-                raise RuntimeError("no widget")
-
-            def insert(self, *a):
-                raise RuntimeError("no widget")
-
-            def update_idletasks(self):
-                raise RuntimeError("no widget")
-
-        self.assertFalse(arabic_mod.probe_widget_reorders(Broken()))
-        self.assertFalse(arabic_mod.widget_reorders())
+                self.assertEqual(shown, reshape(text))
+                self.assertNotIn("\ufe70", shown, "مفيش أي ترتيب بصري زيادة")
 
 
 class RepeatGuardTests(unittest.TestCase):

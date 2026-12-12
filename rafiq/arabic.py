@@ -151,9 +151,13 @@ def widget_reorders() -> bool:
 
 
 def display(text: str) -> str:
-    """النص اللي بيتحط في الـwidget: تشكيل دايماً، وترتيب بصري بس لو الـwidget مش بيرتب."""
-    shaped = reshape(str(text))
-    return shaped if _WIDGET_REORDERS else visual(shaped)
+    """النص اللي بيتحط في الـwidget: تشكيل (وصل الحروف) بس، من غير أي ترتيب.
+
+    ويندوز بيرتب العربي بنفسه وقت الرسم (GDI bidi)، وأي ترتيب إضافي من عندنا
+    بيتطبق مرتين فبيقلب السطور اللي فيها أقواس أو نقط أو أرقام. عشان كده
+    بندي الـwidget النص بترتيب المنطقي + حروف موصولة، وهو بيرتبه على الشاشة.
+    """
+    return reshape(str(text))
 
 
 def shape(text: str) -> str:
